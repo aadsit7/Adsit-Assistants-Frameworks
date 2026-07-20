@@ -1,1 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Assistant Studio</title>
 
+<!--
+  ============================================================
+  ASSISTANT STUDIO — starter mockup
+  ------------------------------------------------------------
+  This is a VISUAL + STRUCTURE mockup only. There is NO backend.
+  Nothing is saved to a Google Sheet yet. Notes and settings you
+  type live only in the browser's memory and reset on refresh.
+
+  Where the real data would plug in later (marked with TODO):
+    - loadAssistants()  -> read from your Google Sheet
+    - saveNote()        -> write a new versioned row
+    - saveInstructions()-> write the per-tab custom instructions
+    - runAI()           -> call the Anthropic API through your
+                           Google Apps Script (never from here)
+
+  Design language is the single source of truth from the brief:
+  all colors, spacing and shapes come from the CSS variables in
+  :root below. One accent (blue) drives interactive elements;
+  the multi-colored icon tiles give the iOS-Settings feel.
+  ============================================================
+-->
+
+<style>
+  /* ---------- 1. Design tokens ---------- */
+  :root {
+    /* Neutrals */
+    --ink: #1D1D1F;
+    --gray: #6E6E73;
+    --gray-light: #86868B;
+    --hairline: #D2D2D7;
+    --card: #F5F5F7;
+    --bg: #FFFFFF;
+
+    /* Accents */
+    --blue: #007AFF;
+    --green: #34C759;
+    --orange: #FF9500;
+    --purple: #AF52DE;
+    --indigo: #5856D6;
+    --teal: #30B0C7;
+    --pink: #FF2D55;
+
+    /* The one interactive accent for this app */
+    --accent: var(--blue);
+
+    /* Shape & space */
+    --radius-card: 14px;
+    --radius-tile: 24%;
+    --radius-pill: 980px;
+    --space-1: 8px;  --space-2: 16px; --space-3: 24px;
+    --space-4: 40px; --space-5: 64px; --space-6: 96px;
+    --content-max: 1024px;
+  }
+
+  /* ---------- Reset ---------- */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 17px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  button { font-family: inherit; cursor: pointer; }
+  svg { display: block; }
+
+  /* ---------- 2. Navigation ---------- */
+  .nav {
+    position: sticky; top: 0; z-index: 30;
+    background: var(--bg);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .nav-inner {
+    max-width: var(--content-max);
+    margin: 0 auto;
+    padding: 0 var(--space-3);
+    height: 56px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .wordmark {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--ink);
+    background: none; border: 0;
+  }
+  .brand-tile {
+    width: 28px; height: 28px; border-radius: var(--radius-tile);
+    background: var(--ink); color: #fff;
+    display: grid; place-items: center; flex: none;
+  }
+  .brand-tile svg { width: 16px; height: 16px; }
+
+  .nav-right { display: flex; align-items: center; gap: 10px; }
+
+  /* Assistant selector */
+  .selector { position: relative; }
+  .selector-btn {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px; border-radius: var(--radius-pill);
+    border: 1px solid var(--hairline); background: var(--bg);
+    font-size: 14px; font-weight: 600; color: var(--ink);
+  }
+  .selector-btn:hover { background: var(--card); }
+  .selector-btn svg { width: 16px; height: 16px; color: var(--gray-light); }
+  .selector-menu {
+    position: absolute; top: calc(100% + 8px); right: 0;
+    min-width: 260px; background: var(--bg);
+    border: 1px solid var(--hairline); border-radius: var(--radius-card);
+    padding: 6px; display: none;
+  }
+  .selector-menu.open { display: block; }
+  .menu-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    text-align: left; background: none; border: 0;
+    padding: 10px 10px; border-radius: 10px;
+    font-size: 15px; font-weight: 500; color: var(--ink);
+  }
+  .menu-item:hover { background: var(--card); }
+  .menu-item.new { color: var(--accent); font-weight: 600; }
+  .menu-sep { height: 1px; background: var(--hairline); margin: 6px 6px; border: 0; }
+  .menu-item .check { margin-left: auto; color: var(--accent); width: 16px; height: 16px; opacity: 0; }
+  .menu-item.active .check { opacity: 1; }
+
+  /* Round icon button (settings gear) */
+  .icon-btn {
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 1px solid var(--hairline); background: var(--bg);
+    display: grid; place-items: center; color: var(--ink);
+  }
+  .icon-btn:hover, .icon-btn.active { background: var(--card); }
+  .icon-btn svg { width: 20px; height: 20px; }
+
+  /* ---------- Layout ---------- */
+  .content { max-width: var(--content-max); margin: 0 auto; padding: var(--space-4) var(--space-3) var(--space-6); }
+  .view[hidden] { display: none; }
+
+  /* Page head */
+  .kicker { font-size: 13px; font-weight: 700; color: var(--accent); }
+  .page-title { font-size: 44px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink); margin-top: 6px; }
+  .page-sub { font-size: 17px; color: var(--gray); margin-top: 10px; max-width: 620px; }
+  .rule { border: 0; border-top: 1px solid var(--hairline); margin: var(--space-3) 0; }
+
+  /* ---------- Tabs ---------- */
+  .tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px; margin-bottom: var(--space-3); scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 14px; border-radius: 10px; border: 0; background: transparent;
+    font-size: 15px; font-weight: 600; color: var(--gray); white-space: nowrap;
+  }
+  .tab:hover { background: var(--card); }
+  .tab.active { color: var(--ink); background: var(--card); }
+
+  /* Icon tiles */
+  .tile { flex: none; border-radius: var(--radius-tile); display: grid; place-items: center; color: #fff; }
+  .tile svg { width: 60%; height: 60%; }
+  .tile.sm { width: 26px; height: 26px; }
+  .tile.md { width: 44px; height: 44px; }
+
+  /* ---------- Section pane ---------- */
+  .pane[hidden] { display: none; }
+  .pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+  .section-kicker { font-size: 13px; font-weight: 700; color: var(--accent); }
+  .section-title { font-size: 26px; font-weight: 700; color: var(--ink); margin-top: 4px; }
+  .section-sub { font-size: 16px; color: var(--gray); margin-top: 6px; max-width: 560px; }
+  .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* AI button */
+  .btn-ai {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 16px; border-radius: var(--radius-pill);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, white);
+    background: color-mix(in srgb, var(--accent) 8%, white);
+    color: var(--accent); font-size: 14px; font-weight: 600;
+  }
+  .btn-ai:hover { background: color-mix(in srgb, var(--accent) 14%, white); }
+  .btn-ai svg { width: 16px; height: 16px; }
+
+  /* Primary / secondary buttons */
+  .btn-primary {
+    padding: 12px 24px; border-radius: var(--radius-pill); border: 0;
+    background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
+  }
+  .btn-primary:hover { background: color-mix(in srgb, var(--accent) 92%, black); }
+  .btn-secondary {
+    padding: 11px 22px; border-radius: var(--radius-pill);
+    background: transparent; color: var(--accent);
+    border: 1px solid var(--accent); font-size: 15px; font-weight: 600;
+  }
+  .btn-secondary:hover { background: color-mix(in srgb, var(--accent) 8%, white); }
+
+  /* ---------- Notes ---------- */
+  .notes { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
+  .note-card { background: var(--card); border-radius: var(--radius-card); padding: var(--space-3); }
+  .note-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .ver { font-size: 12px; font-weight: 700; color: #fff; background: var(--ink); border-radius: var(--radius-pill); padding: 2px 9px; }
+  .ver.latest { background: var(--accent); }
+  .ts { font-size: 12px; color: var(--gray-light); }
+  .note-body { font-size: 16px; color: var(--ink); white-space: pre-wrap; }
+
+  /* AI advice card (no border — tinted card + label) */
+  .ai-card { background: color-mix(in srgb, var(--accent) 6%, white); border-radius: var(--radius-card); padding: var(--space-3); margin-top: var(--space-2); }
+  .ai-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--accent); margin-bottom: 10px; }
+  .ai-head svg { width: 15px; height: 15px; }
+  .ai-body { font-size: 16px; color: var(--ink); }
+  .ai-body ol { margin: 4px 0 0; padding-left: 20px; }
+  .ai-body li { margin-bottom: 6px; }
+  .ai-body li b { color: var(--ink); }
+  .ai-note { font-size: 12px; color: var(--gray-light); margin-top: 12px; }
+
+  /* Composer */
+  .composer { margin-top: var(--space-3); }
+  textarea, input[type="text"] {
+    width: 100%; font: inherit; font-size: 16px; color: var(--ink);
+    background: var(--bg); border: 1px solid var(--hairline); border-radius: 12px;
+    padding: 12px 14px; resize: vertical;
+  }
+  textarea { min-height: 88px; }
+  textarea:focus, input[type="text"]:focus {
+    outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  .composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+  .hint { font-size: 13px; color: var(--gray-light); }
+
+  /* ---------- Settings ---------- */
+  .setting-block { background: var(--card); border-radius: var(--radius-card); padding: var(--space-3); margin-bottom: var(--space-2); }
+  .setting-head { display: flex; align-items: center; gap: 12px; margin-bottom: var(--space-2); }
+  .setting-head h3 { font-size: 20px; font-weight: 700; color: var(--ink); }
+  .setting-head .role-hint { font-size: 12px; color: var(--gray-light); margin-top: 2px; }
+  .field { margin-bottom: var(--space-2); }
+  .field:last-child { margin-bottom: 0; }
+  .field label { display: block; font-size: 13px; font-weight: 600; color: var(--gray); margin-bottom: 6px; }
+  .field textarea { min-height: 64px; background: var(--bg); }
+  .field input[type="text"] { background: var(--bg); }
+  .settings-actions { display: flex; align-items: center; gap: 14px; margin-top: var(--space-3); }
+
+  /* ---------- Footer ---------- */
+  .foot { max-width: var(--content-max); margin: 0 auto; padding: var(--space-3); border-top: 1px solid var(--hairline); }
+  .foot p { font-size: 13px; color: var(--gray-light); }
+
+  /* ---------- Toast ---------- */
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(12px);
+    background: var(--ink); color: #fff; font-size: 14px; font-weight: 600;
+    padding: 10px 18px; border-radius: var(--radius-pill);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 640px) {
+    .content { padding: var(--space-3) var(--space-2) var(--space-5); }
+    .nav-inner { padding: 0 var(--space-2); }
+    .page-title { font-size: 32px; }
+    .wordmark .word { display: none; }        /* keep just the tile on small screens */
+    .selector-btn .assistant-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toast { transition: none; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- ============ NAV ============ -->
+  <header class="nav">
+    <div class="nav-inner">
+      <button class="wordmark" id="homeBtn" aria-label="Assistant Studio home">
+        <span class="brand-tile" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/>
+            <rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/>
+          </svg>
+        </span>
+        <span class="word">Assistant Studio</span>
+      </button>
+
+      <div class="nav-right">
+        <div class="selector">
+          <button class="selector-btn" id="selectorBtn" aria-haspopup="true" aria-expanded="false">
+            <span class="assistant-name" id="currentAssistant">Virtual solution engineer</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="selector-menu" id="selectorMenu" role="menu"><!-- filled by JS --></div>
+        </div>
+
+        <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H2a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4 8.6a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8 4.6h.09A1.65 1.65 0 0 0 9 3.09V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ WORKSPACE VIEW ============ -->
+  <main class="content">
+    <section class="view" id="workspaceView">
+      <div class="page-head">
+        <p class="kicker">Assistant</p>
+        <h1 class="page-title" id="assistantTitle">Virtual solution engineer.</h1>
+        <p class="page-sub">Plan it across five tabs. Every note you save is kept as a new version, so you always have the full history.</p>
+      </div>
+      <hr class="rule" />
+
+      <nav class="tabs" id="tabs" role="tablist"><!-- filled by JS --></nav>
+      <div id="panes"><!-- filled by JS --></div>
+    </section>
+
+    <!-- ============ SETTINGS VIEW ============ -->
+    <section class="view" id="settingsView" hidden>
+      <div class="page-head">
+        <p class="kicker">Settings</p>
+        <h1 class="page-title">Custom instructions.</h1>
+        <p class="page-sub">Give each tab its own assistant. Set who it is, what it does, the outcome you want, what it can read, and any rules to follow.</p>
+      </div>
+      <hr class="rule" />
+
+      <div id="settingsList"><!-- filled by JS --></div>
+
+      <div class="settings-actions">
+        <button class="btn-primary" id="saveInstructionsBtn">Save instructions</button>
+        <button class="btn-secondary" id="backBtn">Back to workspace</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Mockup — nothing is saved yet. Your notes and settings reset when you refresh. Wire your Google Sheet later.</p>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+/* =========================================================
+   ICONS (white line glyphs, 2.5 stroke, round caps)
+   ========================================================= */
+const ICONS = {
+  idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 18h5"/><path d="M10.5 21h3"/><path d="M12 3a6 6 0 0 0-3.8 10.7c.7.6 1.1 1.3 1.2 2.3h5.2c.1-1 .5-1.7 1.2-2.3A6 6 0 0 0 12 3Z"/></svg>',
+  database: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
+  features: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="M2.5 12.5 12 17.5l9.5-5"/></svg>',
+  design: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5-1L18 9.5a2 2 0 0 0-2.8-2.8L5.8 16.2 4 20Z"/><path d="M13.5 8.5l2.8 2.8"/></svg>',
+  deploy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v9.5"/><path d="M8 8l4-4 4 4"/><path d="M5.5 20h13"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5c.6 4 1.5 4.9 5.5 5.5-4 .6-4.9 1.5-5.5 5.5-.6-4-1.5-4.9-5.5-5.5 4-.6 4.9-1.5 5.5-5.5Z"/><path d="M18 15.5c.3 1.8.7 2.2 2.5 2.5-1.8.3-2.2.7-2.5 2.5-.3-1.8-.7-2.2-2.5-2.5 1.8-.3 2.2-.7 2.5-2.5Z"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>'
+};
+
+/* =========================================================
+   DATA (in-memory only — no backend)
+   TODO: replace these with reads from your Google Sheet.
+   ========================================================= */
+const SECTIONS = [
+  { id:'ideas',      label:'Ideas',      color:'var(--orange)', icon:ICONS.idea,
+    title:'What are you trying to build?', sub:'Capture concepts and direction. Rough thoughts are welcome — each save keeps a version.' },
+  { id:'database',   label:'Database',   color:'var(--indigo)', icon:ICONS.database,
+    title:'What does it need to know?',    sub:'Define the structured information this assistant references so its answers stay grounded.' },
+  { id:'features',   label:'Features',   color:'var(--purple)', icon:ICONS.features,
+    title:'What should it do?',            sub:'List the capabilities you want, then use the AI button to plan how to layer them.' },
+  { id:'design',     label:'Design',     color:'var(--pink)',   icon:ICONS.design,
+    title:'How should it look and feel?',  sub:'Set your design guidelines and the way people interact with it.' },
+  { id:'deployment', label:'Deployment', color:'var(--teal)',   icon:ICONS.deploy,
+    title:'Where does it live?',           sub:'Decide how and where you ship it — a browser extension, a web page, or both.' }
+];
+
+// Notes are newest-first. "v" is the version number.
+let NOTES = {
+  ideas: [
+    { v:3, ts:'Jul 18, 2026', body:'Listen for technical questions on a live call and surface a grounded answer with source links, so the human SE can keep talking.' },
+    { v:2, ts:'Jul 12, 2026', body:'This should augment the human — never replace them. It fills gaps and speeds up research.' },
+    { v:1, ts:'Jul 05, 2026', body:'A copilot for solution engineers that answers product questions from the official website.' }
+  ],
+  database: [
+    { v:2, ts:'Jul 15, 2026', body:'Tables to keep: product docs URLs, a feature/capability matrix, common objections and their answers.' },
+    { v:1, ts:'Jul 06, 2026', body:'Need a structured source of truth so answers are consistent and traceable.' }
+  ],
+  features: [
+    { v:2, ts:'Jul 16, 2026', body:'Voice input, product-website search, and answers that always include a source link.' },
+    { v:1, ts:'Jul 07, 2026', body:'Core: ask a question, get a cited answer from the product website.' }
+  ],
+  design: [
+    { v:1, ts:'Jul 10, 2026', body:'A small pop-out panel triggered by a keyboard shortcut. Clean, quiet, out of the way until needed.' }
+  ],
+  deployment: [
+    { v:1, ts:'Jul 11, 2026', body:'Ship as a browser extension for daily use, and as a standalone web page for quick access anywhere.' }
+  ]
+};
+
+// Per-tab custom instructions. Some seeded, some left empty to show the "to fill" state.
+let INSTRUCTIONS = {
+  ideas: {
+    role:'A product-strategy advisor for AI assistants.',
+    task:'Help sharpen and focus the ideas for this assistant.',
+    outcome:'A clearer, more focused concept that is easy to test.',
+    knowledge:'The notes on this tab and the assistant\u2019s stated purpose.',
+    rules:'Be concrete. Suggest one improvement at a time. Plain language, no jargon.'
+  },
+  database: {
+    role:'A data-modelling helper.',
+    task:'Turn loose notes into a clean, structured set of tables and fields.',
+    outcome:'A tidy schema the assistant can reference reliably.',
+    knowledge:'The notes on this tab and the feature list.',
+    rules:'Prefer simple, flat structures. Explain each field in one line.'
+  },
+  features: {
+    role:'A build planner.',
+    task:'Review the feature list and propose a sensible order to build in.',
+    outcome:'A base version plus a clear sequence of layers to add.',
+    knowledge:'The notes on this tab.',
+    rules:'Start with the smallest thing that is useful on its own, then layer up.'
+  },
+  design: { role:'', task:'', outcome:'', knowledge:'', rules:'' },
+  deployment: { role:'', task:'', outcome:'', knowledge:'', rules:'' }
+};
+
+// Sample assistants for the switcher (mock — all share the demo notes).
+const ASSISTANTS = ['Virtual solution engineer', 'Onboarding buddy', 'Support triage helper'];
+let currentAssistant = ASSISTANTS[0];
+
+// Canned AI previews so the buttons do something illustrative without an API.
+const AI_PREVIEW = {
+  ideas:      'Example guidance: narrow your first version to one high-value question type before adding voice input. It\u2019s faster to test and easier to trust.',
+  database:   'Example guidance: start with two tables \u2014 <b>Sources</b> (title, url, topic) and <b>Answers</b> (question, answer, source id). That covers most of what a cited assistant needs.',
+  design:     'Example guidance: keep the pop-out to one column and one clear action. A quiet panel that answers fast will feel more trustworthy than a busy dashboard.',
+  deployment: 'Example guidance: ship the web page first \u2014 it\u2019s the quickest to get in front of people. Add the browser extension once the answers are solid.'
+};
+
+/* =========================================================
+   RENDER
+   ========================================================= */
+const el = (id) => document.getElementById(id);
+let activeSection = 'ideas';
+
+function tileHTML(section, size) {
+  return `<span class="tile ${size}" style="background:${section.color}" aria-hidden="true">${section.icon}</span>`;
+}
+
+function renderTabs() {
+  el('tabs').innerHTML = SECTIONS.map(s => `
+    <button class="tab ${s.id === activeSection ? 'active' : ''}" data-id="${s.id}" role="tab" aria-selected="${s.id === activeSection}">
+      ${tileHTML(s, 'sm')}<span>${s.label}</span>
+    </button>`).join('');
+}
+
+function noteCardHTML(n, isLatest) {
+  return `<li class="note-card">
+    <div class="note-meta">
+      <span class="ver ${isLatest ? 'latest' : ''}">v${n.v}</span>
+      <span class="ts">${n.ts}</span>
+    </div>
+    <div class="note-body"></div>
+  </li>`;
+}
+
+function renderPanes() {
+  el('panes').innerHTML = SECTIONS.map(s => {
+    const isFeatures = s.id === 'features';
+    return `
+    <section class="pane" data-id="${s.id}" ${s.id === activeSection ? '' : 'hidden'} role="tabpanel">
+      <div class="pane-head">
+        <div>
+          <p class="section-kicker">${s.label}</p>
+          <h2 class="section-title">${s.title}</h2>
+          <p class="section-sub">${s.sub}</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn-ai" data-ai="${s.id}">${ICONS.spark}<span>Get AI advice</span></button>
+          ${isFeatures ? `<button class="btn-ai" data-layer="1">${ICONS.spark}<span>Analyze layering</span></button>` : ''}
+        </div>
+      </div>
+      <hr class="rule" />
+      <div class="ai-slot" data-slot="${s.id}"></div>
+      <ul class="notes" data-notes="${s.id}"></ul>
+      <div class="composer">
+        <textarea data-composer="${s.id}" placeholder="Add a note to ${s.label}\u2026" aria-label="Add a note to ${s.label}"></textarea>
+        <div class="composer-actions">
+          <span class="hint">Saved as the next version.</span>
+          <button class="btn-primary" data-save="${s.id}">Save note</button>
+        </div>
+      </div>
+    </section>`;
+  }).join('');
+
+  // Fill note bodies safely (textContent, so typed text can't break layout).
+  SECTIONS.forEach(s => {
+    const ul = document.querySelector(`[data-notes="${s.id}"]`);
+    NOTES[s.id].forEach((n, i) => {
+      const li = document.createElement('li');
+      li.innerHTML = noteCardHTML(n, i === 0);
+      li.querySelector('.note-body').textContent = n.body;
+      ul.appendChild(li.firstElementChild);
+    });
+  });
+}
+
+function renderSettings() {
+  el('settingsList').innerHTML = SECTIONS.map(s => {
+    const v = INSTRUCTIONS[s.id];
+    return `
+    <div class="setting-block">
+      <div class="setting-head">
+        ${tileHTML(s, 'md')}
+        <div>
+          <h3>${s.label}</h3>
+          <div class="role-hint">Instructions used by the AI button on the ${s.label} tab.</div>
+        </div>
+      </div>
+      <div class="field"><label>Role — who is this assistant?</label>
+        <input type="text" data-set="${s.id}.role" value="${escapeAttr(v.role)}" placeholder="e.g. A product-strategy advisor."></div>
+      <div class="field"><label>Task — what is it doing?</label>
+        <input type="text" data-set="${s.id}.task" value="${escapeAttr(v.task)}" placeholder="e.g. Help sharpen the ideas on this tab."></div>
+      <div class="field"><label>Outcome — what should the result be?</label>
+        <input type="text" data-set="${s.id}.outcome" value="${escapeAttr(v.outcome)}" placeholder="e.g. A clearer, more focused concept."></div>
+      <div class="field"><label>Knowledge base — what can it read?</label>
+        <textarea data-set="${s.id}.knowledge" placeholder="e.g. The notes on this tab and the assistant\u2019s purpose.">${escapeText(v.knowledge)}</textarea></div>
+      <div class="field"><label>Rules — anything else to follow?</label>
+        <textarea data-set="${s.id}.rules" placeholder="e.g. Be concrete. One suggestion at a time. No jargon.">${escapeText(v.rules)}</textarea></div>
+    </div>`;
+  }).join('');
+}
+
+function renderSelectorMenu() {
+  el('selectorMenu').innerHTML =
+    ASSISTANTS.map(a => `
+      <button class="menu-item ${a === currentAssistant ? 'active' : ''}" data-assistant="${escapeAttr(a)}" role="menuitem">
+        <span>${a}</span><span class="check">${ICONS.check}</span>
+      </button>`).join('') +
+    `<hr class="menu-sep"/><button class="menu-item new" data-assistant="__new__" role="menuitem">+ New assistant</button>`;
+}
+
+/* small escapers for values placed into attributes / textareas */
+function escapeAttr(str){ return String(str).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escapeText(str){ return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+/* =========================================================
+   INTERACTIONS
+   ========================================================= */
+function switchSection(id) {
+  activeSection = id;
+  document.querySelectorAll('.tab').forEach(t => {
+    const on = t.dataset.id === id;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', on);
+  });
+  document.querySelectorAll('.pane').forEach(p => p.hidden = (p.dataset.id !== id));
+}
+
+function showToast(msg) {
+  const t = el('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => t.classList.remove('show'), 1900);
+}
+
+function saveNote(sectionId) {
+  const box = document.querySelector(`[data-composer="${sectionId}"]`);
+  const text = box.value.trim();
+  if (!text) { box.focus(); return; }
+
+  // next version = highest existing + 1
+  const nextV = NOTES[sectionId].reduce((m, n) => Math.max(m, n.v), 0) + 1;
+  const now = new Date().toLocaleDateString('en-US', { month:'short', day:'2-digit', year:'numeric' });
+  const note = { v: nextV, ts: now, body: text };
+  NOTES[sectionId].unshift(note);           // TODO: write a new row to the Google Sheet here
+
+  const ul = document.querySelector(`[data-notes="${sectionId}"]`);
+  // demote the previously-latest badge
+  const prevLatest = ul.querySelector('.ver.latest');
+  if (prevLatest) prevLatest.classList.remove('latest');
+
+  const li = document.createElement('div');
+  li.innerHTML = noteCardHTML(note, true);
+  const card = li.firstElementChild;
+  card.querySelector('.note-body').textContent = text;
+  ul.prepend(card);
+
+  box.value = '';
+  showToast(`Saved as v${nextV}`);
+}
+
+function runAI(sectionId, mode) {
+  const slot = document.querySelector(`[data-slot="${sectionId}"]`);
+  let bodyHTML;
+
+  if (mode === 'layer') {
+    // Special "layering" demonstration for the Features tab.
+    bodyHTML = `
+      <div class="ai-body">
+        Here is one way to layer these features. Build the base first, then add one layer at a time:
+        <ol>
+          <li><b>Base</b> — ask a question, get a cited answer from the product website.</li>
+          <li><b>Layer 1</b> — voice input, so the user can just talk instead of typing.</li>
+          <li><b>Layer 2</b> — listen during a live call and surface answers in real time.</li>
+          <li><b>Layer 3</b> — log every question and any gaps back to your database.</li>
+        </ol>
+      </div>
+      <p class="ai-note">Preview only. Connect your Anthropic key (through your Google Apps Script) to get live, tailored suggestions.</p>`;
+  } else {
+    bodyHTML = `
+      <div class="ai-body">${AI_PREVIEW[sectionId] || 'Example guidance will appear here.'}</div>
+      <p class="ai-note">Preview only. Connect your Anthropic key (through your Google Apps Script) to get live advice based on this tab\u2019s instructions and notes.</p>`;
+  }
+
+  slot.innerHTML = `
+    <div class="ai-card">
+      <div class="ai-head">${ICONS.spark}<span>AI ADVICE \u00B7 PREVIEW</span></div>
+      ${bodyHTML}
+    </div>`;
+  slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  // TODO: replace the canned text above with a real call to your Google Apps Script,
+  //       which holds the Anthropic key and talks to the API on your behalf.
+}
+
+function saveInstructions() {
+  document.querySelectorAll('[data-set]').forEach(input => {
+    const [sec, field] = input.dataset.set.split('.');
+    INSTRUCTIONS[sec][field] = input.value;   // TODO: write these to the Google Sheet
+  });
+  showToast('Instructions saved');
+}
+
+function showView(which) {
+  const isSettings = which === 'settings';
+  el('workspaceView').hidden = isSettings;
+  el('settingsView').hidden = !isSettings;
+  el('settingsBtn').classList.toggle('active', isSettings);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+/* ---------- Wire everything up ---------- */
+document.addEventListener('click', (e) => {
+  // tab switch
+  const tab = e.target.closest('.tab');
+  if (tab) { switchSection(tab.dataset.id); return; }
+
+  // save note
+  const save = e.target.closest('[data-save]');
+  if (save) { saveNote(save.dataset.save); return; }
+
+  // AI advice
+  const ai = e.target.closest('[data-ai]');
+  if (ai) { runAI(ai.dataset.ai, 'advice'); return; }
+  const layer = e.target.closest('[data-layer]');
+  if (layer) { runAI('features', 'layer'); return; }
+
+  // settings open / close
+  if (e.target.closest('#settingsBtn')) {
+    const goingToSettings = el('settingsView').hidden;
+    showView(goingToSettings ? 'settings' : 'workspace');
+    return;
+  }
+  if (e.target.closest('#backBtn')) { showView('workspace'); return; }
+  if (e.target.closest('#homeBtn')) { showView('workspace'); return; }
+  if (e.target.closest('#saveInstructionsBtn')) { saveInstructions(); return; }
+
+  // selector open / close
+  const selBtn = e.target.closest('#selectorBtn');
+  if (selBtn) {
+    const menu = el('selectorMenu');
+    const open = menu.classList.toggle('open');
+    selBtn.setAttribute('aria-expanded', open);
+    return;
+  }
+  const item = e.target.closest('[data-assistant]');
+  if (item) {
+    const val = item.dataset.assistant;
+    if (val === '__new__') {
+      showToast('New assistant — connect your Sheet to save it');
+    } else {
+      currentAssistant = val;
+      el('currentAssistant').textContent = val;
+      el('assistantTitle').textContent = val + '.';
+      renderSelectorMenu();
+    }
+    el('selectorMenu').classList.remove('open');
+    el('selectorBtn').setAttribute('aria-expanded', 'false');
+    return;
+  }
+
+  // click outside closes the menu
+  if (!e.target.closest('.selector')) {
+    el('selectorMenu').classList.remove('open');
+    el('selectorBtn').setAttribute('aria-expanded', 'false');
+  }
+});
+
+/* ---------- First render ---------- */
+renderTabs();
+renderPanes();
+renderSettings();
+renderSelectorMenu();
+</script>
+</body>
+</html>
