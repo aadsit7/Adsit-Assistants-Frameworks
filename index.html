@@ -7,23 +7,23 @@
 
 <!--
   ============================================================
-  ASSISTANT STUDIO — starter mockup
+  ASSISTANT STUDIO — connected to the AI Projects database
   ------------------------------------------------------------
-  This is a VISUAL + STRUCTURE mockup only. There is NO backend.
-  Nothing is saved to a Google Sheet yet. Notes and settings you
-  type live only in the browser's memory and reset on refresh.
+  This page is wired to the Google Apps Script web app that
+  fronts the "AI Projects" Google Sheet (see apps-script/Code.gs
+  and README.md in this repo).
 
-  Where the real data would plug in later (marked with TODO):
-    - loadAssistants()  -> read from your Google Sheet
-    - saveNote()        -> write a new versioned row
-    - saveInstructions()-> write the per-tab custom instructions
-    - runAI()           -> call the Anthropic API through your
-                           Google Apps Script (never from here)
-
-  Design language is the single source of truth from the brief:
-  all colors, spacing and shapes come from the CSS variables in
-  :root below. One accent (blue) drives interactive elements;
-  the multi-colored icon tiles give the iOS-Settings feel.
+  Accuracy rules this UI follows:
+    - Everything shown (assistants, tabs, notes, instructions)
+      is loaded fresh from the database on start. Nothing is
+      seeded, cached, or made up in the browser.
+    - Saves are written to the database first; the UI re-renders
+      only from the server's authoritative response.
+    - AI advice comes from the Apps Script backend (which holds
+      the Anthropic key) and is generated only from the notes and
+      instructions stored in the database. Each result shows its
+      model, run id, and how many notes grounded it.
+    - Failures are shown, never papered over.
   ============================================================
 -->
 
@@ -46,6 +46,7 @@
     --indigo: #5856D6;
     --teal: #30B0C7;
     --pink: #FF2D55;
+    --red: #FF3B30;
 
     /* The one interactive accent for this app */
     --accent: var(--blue);
@@ -72,6 +73,7 @@
     -moz-osx-font-smoothing: grayscale;
   }
   button { font-family: inherit; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
   svg { display: block; }
 
   /* ---------- 2. Navigation ---------- */
@@ -130,6 +132,11 @@
   .menu-sep { height: 1px; background: var(--hairline); margin: 6px 6px; border: 0; }
   .menu-item .check { margin-left: auto; color: var(--accent); width: 16px; height: 16px; opacity: 0; }
   .menu-item.active .check { opacity: 1; }
+  .menu-item .status-chip {
+    margin-left: auto; font-size: 11px; font-weight: 700; color: var(--gray-light);
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  .menu-item.active .status-chip { display: none; }
 
   /* Round icon button (settings gear) */
   .icon-btn {
@@ -149,6 +156,39 @@
   .page-title { font-size: 44px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink); margin-top: 6px; }
   .page-sub { font-size: 17px; color: var(--gray); margin-top: 10px; max-width: 620px; }
   .rule { border: 0; border-top: 1px solid var(--hairline); margin: var(--space-3) 0; }
+
+  /* ---------- Status banners ---------- */
+  .banner {
+    border-radius: var(--radius-card);
+    padding: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+  .banner h3 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+  .banner p, .banner li { font-size: 15px; color: var(--ink); }
+  .banner ol { padding-left: 20px; margin-top: 8px; }
+  .banner code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px; background: rgba(0,0,0,.06); border-radius: 6px; padding: 1px 6px;
+    word-break: break-all;
+  }
+  .banner .banner-actions { margin-top: 12px; }
+  .banner-error { background: color-mix(in srgb, var(--red) 8%, white); border: 1px solid color-mix(in srgb, var(--red) 30%, white); }
+  .banner-error h3 { color: var(--red); }
+  .banner-setup { background: color-mix(in srgb, var(--orange) 9%, white); border: 1px solid color-mix(in srgb, var(--orange) 35%, white); }
+  .banner-setup h3 { color: #B25000; }
+
+  /* Loading state */
+  .loading-state {
+    display: flex; align-items: center; gap: 12px;
+    color: var(--gray); font-size: 15px; font-weight: 500;
+    padding: var(--space-4) 0;
+  }
+  .spinner {
+    width: 18px; height: 18px; flex: none;
+    border: 2.5px solid var(--hairline); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   /* ---------- Tabs ---------- */
   .tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 2px; margin-bottom: var(--space-3); scrollbar-width: none; }
@@ -183,7 +223,7 @@
     background: color-mix(in srgb, var(--accent) 8%, white);
     color: var(--accent); font-size: 14px; font-weight: 600;
   }
-  .btn-ai:hover { background: color-mix(in srgb, var(--accent) 14%, white); }
+  .btn-ai:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, white); }
   .btn-ai svg { width: 16px; height: 16px; }
 
   /* Primary / secondary buttons */
@@ -191,31 +231,37 @@
     padding: 12px 24px; border-radius: var(--radius-pill); border: 0;
     background: var(--accent); color: #fff; font-size: 15px; font-weight: 600;
   }
-  .btn-primary:hover { background: color-mix(in srgb, var(--accent) 92%, black); }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 92%, black); }
   .btn-secondary {
     padding: 11px 22px; border-radius: var(--radius-pill);
     background: transparent; color: var(--accent);
     border: 1px solid var(--accent); font-size: 15px; font-weight: 600;
   }
-  .btn-secondary:hover { background: color-mix(in srgb, var(--accent) 8%, white); }
+  .btn-secondary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 8%, white); }
 
   /* ---------- Notes ---------- */
   .notes { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
   .note-card { background: var(--card); border-radius: var(--radius-card); padding: var(--space-3); }
-  .note-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-  .ver { font-size: 12px; font-weight: 700; color: #fff; background: var(--ink); border-radius: var(--radius-pill); padding: 2px 9px; }
+  .note-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+  .ver { font-size: 12px; font-weight: 700; color: #fff; background: var(--gray-light); border-radius: var(--radius-pill); padding: 2px 9px; }
   .ver.latest { background: var(--accent); }
   .ts { font-size: 12px; color: var(--gray-light); }
+  .note-author { font-size: 11px; font-weight: 700; color: var(--gray-light); text-transform: uppercase; letter-spacing: .04em; }
+  .note-title { font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 2px; }
   .note-body { font-size: 16px; color: var(--ink); white-space: pre-wrap; }
+  .empty {
+    background: var(--card); border-radius: var(--radius-card);
+    padding: var(--space-3); margin-top: var(--space-3);
+    font-size: 15px; color: var(--gray);
+  }
 
-  /* AI advice card (no border — tinted card + label) */
+  /* AI advice card */
   .ai-card { background: color-mix(in srgb, var(--accent) 6%, white); border-radius: var(--radius-card); padding: var(--space-3); margin-top: var(--space-2); }
+  .ai-card.error { background: color-mix(in srgb, var(--red) 6%, white); }
   .ai-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--accent); margin-bottom: 10px; }
+  .ai-card.error .ai-head { color: var(--red); }
   .ai-head svg { width: 15px; height: 15px; }
-  .ai-body { font-size: 16px; color: var(--ink); }
-  .ai-body ol { margin: 4px 0 0; padding-left: 20px; }
-  .ai-body li { margin-bottom: 6px; }
-  .ai-body li b { color: var(--ink); }
+  .ai-body { font-size: 16px; color: var(--ink); white-space: pre-wrap; }
   .ai-note { font-size: 12px; color: var(--gray-light); margin-top: 12px; }
 
   /* Composer */
@@ -255,6 +301,7 @@
     background: var(--ink); color: #fff; font-size: 14px; font-weight: 600;
     padding: 10px 18px; border-radius: var(--radius-pill);
     opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; z-index: 50;
+    max-width: 90vw; text-align: center;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -263,12 +310,13 @@
     .content { padding: var(--space-3) var(--space-2) var(--space-5); }
     .nav-inner { padding: 0 var(--space-2); }
     .page-title { font-size: 32px; }
-    .wordmark .word { display: none; }        /* keep just the tile on small screens */
+    .wordmark .word { display: none; }
     .selector-btn .assistant-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .toast { transition: none; }
+    .spinner { animation-duration: 1.6s; }
   }
 </style>
 </head>
@@ -289,14 +337,14 @@
 
       <div class="nav-right">
         <div class="selector">
-          <button class="selector-btn" id="selectorBtn" aria-haspopup="true" aria-expanded="false">
-            <span class="assistant-name" id="currentAssistant">Virtual solution engineer</span>
+          <button class="selector-btn" id="selectorBtn" aria-haspopup="true" aria-expanded="false" hidden>
+            <span class="assistant-name" id="currentAssistant"></span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
           </button>
-          <div class="selector-menu" id="selectorMenu" role="menu"><!-- filled by JS --></div>
+          <div class="selector-menu" id="selectorMenu" role="menu"><!-- filled from the database --></div>
         </div>
 
-        <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings">
+        <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 8 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H2a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4 8.6a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8 4.6h.09A1.65 1.65 0 0 0 9 3.09V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
@@ -308,16 +356,18 @@
 
   <!-- ============ WORKSPACE VIEW ============ -->
   <main class="content">
-    <section class="view" id="workspaceView">
+    <div id="statusArea"><!-- loading / error / setup banners --></div>
+
+    <section class="view" id="workspaceView" hidden>
       <div class="page-head">
         <p class="kicker">Assistant</p>
-        <h1 class="page-title" id="assistantTitle">Virtual solution engineer.</h1>
-        <p class="page-sub">Plan it across five tabs. Every note you save is kept as a new version, so you always have the full history.</p>
+        <h1 class="page-title" id="assistantTitle"></h1>
+        <p class="page-sub" id="assistantSummary"></p>
       </div>
       <hr class="rule" />
 
-      <nav class="tabs" id="tabs" role="tablist"><!-- filled by JS --></nav>
-      <div id="panes"><!-- filled by JS --></div>
+      <nav class="tabs" id="tabs" role="tablist"><!-- filled from the database --></nav>
+      <div id="panes"><!-- filled from the database --></div>
     </section>
 
     <!-- ============ SETTINGS VIEW ============ -->
@@ -325,11 +375,11 @@
       <div class="page-head">
         <p class="kicker">Settings</p>
         <h1 class="page-title">Custom instructions.</h1>
-        <p class="page-sub">Give each tab its own assistant. Set who it is, what it does, the outcome you want, what it can read, and any rules to follow.</p>
+        <p class="page-sub">Give each tab its own assistant. Every save is stored as a new version in the database; the fields below always show the current version.</p>
       </div>
       <hr class="rule" />
 
-      <div id="settingsList"><!-- filled by JS --></div>
+      <div id="settingsList"><!-- filled from the database --></div>
 
       <div class="settings-actions">
         <button class="btn-primary" id="saveInstructionsBtn">Save instructions</button>
@@ -339,14 +389,23 @@
   </main>
 
   <footer class="foot">
-    <p>Mockup — nothing is saved yet. Your notes and settings reset when you refresh. Wire your Google Sheet later.</p>
+    <p id="footNote">Assistant Studio — backed by the AI Projects Google Sheet through your Apps Script web app.</p>
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 /* =========================================================
+   CONFIG — the deployed Apps Script web app (the database API)
+   ========================================================= */
+const CONFIG = {
+  API_URL: 'https://script.google.com/macros/s/AKfycbwL1eUGzD57DTFp45bE6FCBLbP4r57ivR4Q39e_zOYaiX0_bjxCEO6TEV1ONfXLBhX3sg/exec',
+  REQUEST_TIMEOUT_MS: 120000
+};
+
+/* =========================================================
    ICONS (white line glyphs, 2.5 stroke, round caps)
+   Keys match the `icon` column of the sections/assistants tabs.
    ========================================================= */
 const ICONS = {
   idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 18h5"/><path d="M10.5 21h3"/><path d="M12 3a6 6 0 0 0-3.8 10.7c.7.6 1.1 1.3 1.2 2.3h5.2c.1-1 .5-1.7 1.2-2.3A6 6 0 0 0 12 3Z"/></svg>',
@@ -357,192 +416,467 @@ const ICONS = {
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5c.6 4 1.5 4.9 5.5 5.5-4 .6-4.9 1.5-5.5 5.5-.6-4-1.5-4.9-5.5-5.5 4-.6 4.9-1.5 5.5-5.5Z"/><path d="M18 15.5c.3 1.8.7 2.2 2.5 2.5-1.8.3-2.2.7-2.5 2.5-.3-1.8-.7-2.2-2.5-2.5 1.8-.3 2.2-.7 2.5-2.5Z"/></svg>',
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>'
 };
+const iconFor = (key) => ICONS[key] || ICONS.idea;
 
 /* =========================================================
-   DATA (in-memory only — no backend)
-   TODO: replace these with reads from your Google Sheet.
+   API — every read and write goes through the web app
    ========================================================= */
-const SECTIONS = [
-  { id:'ideas',      label:'Ideas',      color:'var(--orange)', icon:ICONS.idea,
-    title:'What are you trying to build?', sub:'Capture concepts and direction. Rough thoughts are welcome — each save keeps a version.' },
-  { id:'database',   label:'Database',   color:'var(--indigo)', icon:ICONS.database,
-    title:'What does it need to know?',    sub:'Define the structured information this assistant references so its answers stay grounded.' },
-  { id:'features',   label:'Features',   color:'var(--purple)', icon:ICONS.features,
-    title:'What should it do?',            sub:'List the capabilities you want, then use the AI button to plan how to layer them.' },
-  { id:'design',     label:'Design',     color:'var(--pink)',   icon:ICONS.design,
-    title:'How should it look and feel?',  sub:'Set your design guidelines and the way people interact with it.' },
-  { id:'deployment', label:'Deployment', color:'var(--teal)',   icon:ICONS.deploy,
-    title:'Where does it live?',           sub:'Decide how and where you ship it — a browser extension, a web page, or both.' }
-];
-
-// Notes are newest-first. "v" is the version number.
-let NOTES = {
-  ideas: [
-    { v:3, ts:'Jul 18, 2026', body:'Listen for technical questions on a live call and surface a grounded answer with source links, so the human SE can keep talking.' },
-    { v:2, ts:'Jul 12, 2026', body:'This should augment the human — never replace them. It fills gaps and speeds up research.' },
-    { v:1, ts:'Jul 05, 2026', body:'A copilot for solution engineers that answers product questions from the official website.' }
-  ],
-  database: [
-    { v:2, ts:'Jul 15, 2026', body:'Tables to keep: product docs URLs, a feature/capability matrix, common objections and their answers.' },
-    { v:1, ts:'Jul 06, 2026', body:'Need a structured source of truth so answers are consistent and traceable.' }
-  ],
-  features: [
-    { v:2, ts:'Jul 16, 2026', body:'Voice input, product-website search, and answers that always include a source link.' },
-    { v:1, ts:'Jul 07, 2026', body:'Core: ask a question, get a cited answer from the product website.' }
-  ],
-  design: [
-    { v:1, ts:'Jul 10, 2026', body:'A small pop-out panel triggered by a keyboard shortcut. Clean, quiet, out of the way until needed.' }
-  ],
-  deployment: [
-    { v:1, ts:'Jul 11, 2026', body:'Ship as a browser extension for daily use, and as a standalone web page for quick access anywhere.' }
-  ]
-};
-
-// Per-tab custom instructions. Some seeded, some left empty to show the "to fill" state.
-let INSTRUCTIONS = {
-  ideas: {
-    role:'A product-strategy advisor for AI assistants.',
-    task:'Help sharpen and focus the ideas for this assistant.',
-    outcome:'A clearer, more focused concept that is easy to test.',
-    knowledge:'The notes on this tab and the assistant\u2019s stated purpose.',
-    rules:'Be concrete. Suggest one improvement at a time. Plain language, no jargon.'
-  },
-  database: {
-    role:'A data-modelling helper.',
-    task:'Turn loose notes into a clean, structured set of tables and fields.',
-    outcome:'A tidy schema the assistant can reference reliably.',
-    knowledge:'The notes on this tab and the feature list.',
-    rules:'Prefer simple, flat structures. Explain each field in one line.'
-  },
-  features: {
-    role:'A build planner.',
-    task:'Review the feature list and propose a sensible order to build in.',
-    outcome:'A base version plus a clear sequence of layers to add.',
-    knowledge:'The notes on this tab.',
-    rules:'Start with the smallest thing that is useful on its own, then layer up.'
-  },
-  design: { role:'', task:'', outcome:'', knowledge:'', rules:'' },
-  deployment: { role:'', task:'', outcome:'', knowledge:'', rules:'' }
-};
-
-// Sample assistants for the switcher (mock — all share the demo notes).
-const ASSISTANTS = ['Virtual solution engineer', 'Onboarding buddy', 'Support triage helper'];
-let currentAssistant = ASSISTANTS[0];
-
-// Canned AI previews so the buttons do something illustrative without an API.
-const AI_PREVIEW = {
-  ideas:      'Example guidance: narrow your first version to one high-value question type before adding voice input. It\u2019s faster to test and easier to trust.',
-  database:   'Example guidance: start with two tables \u2014 <b>Sources</b> (title, url, topic) and <b>Answers</b> (question, answer, source id). That covers most of what a cited assistant needs.',
-  design:     'Example guidance: keep the pop-out to one column and one clear action. A quiet panel that answers fast will feel more trustworthy than a busy dashboard.',
-  deployment: 'Example guidance: ship the web page first \u2014 it\u2019s the quickest to get in front of people. Add the browser extension once the answers are solid.'
-};
+async function api(action, params) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONFIG.REQUEST_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(CONFIG.API_URL, {
+      method: 'POST',
+      // text/plain avoids a CORS preflight, which Apps Script does not answer.
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action }, params || {})),
+      signal: controller.signal
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err && err.name === 'AbortError') throw new Error('The request to the database timed out.');
+    throw new Error('Could not reach the database web app (network error).');
+  }
+  clearTimeout(timer);
+  if (!res.ok) throw new Error('The database web app answered HTTP ' + res.status + '.');
+  let data;
+  try { data = await res.json(); }
+  catch (e) { throw new Error('The database web app returned something that is not JSON.'); }
+  if (!data || data.ok !== true) {
+    throw new Error((data && data.error) || 'The database web app reported an unknown error.');
+  }
+  return data;
+}
 
 /* =========================================================
-   RENDER
+   STATE — mirrors the database; only ever set from responses
    ========================================================= */
+const state = {
+  workspace: null,        // { user, sections, assistants }
+  assistant: null,        // current assistant row
+  notes: [],              // all note rows for the current assistant (newest first)
+  instructions: []        // all instruction rows for the current assistant
+};
+
 const el = (id) => document.getElementById(id);
-let activeSection = 'ideas';
+let activeSection = null;
 
-function tileHTML(section, size) {
-  return `<span class="tile ${size}" style="background:${section.color}" aria-hidden="true">${section.icon}</span>`;
+/* =========================================================
+   BOOT — load everything fresh from the database
+   ========================================================= */
+async function boot() {
+  showLoading('Loading your workspace from the AI Projects database…');
+  try {
+    const ws = await api('listWorkspace');
+    state.workspace = { user: ws.user, sections: ws.sections, assistants: ws.assistants };
+    if (!ws.sections || !ws.sections.length) {
+      throw new Error('The sections tab of the AI Projects sheet is empty.');
+    }
+    if (!ws.assistants || !ws.assistants.length) {
+      clearStatus();
+      showSetupOk();
+      renderShellForEmptyWorkspace();
+      return;
+    }
+    const first = ws.assistants.find(a => a.status === 'active') || ws.assistants[0];
+    await openAssistant(first.assistant_id, { silent: true });
+    clearStatus();
+    revealApp();
+  } catch (err) {
+    showBootError(err);
+  }
+}
+
+async function openAssistant(assistantId, opts) {
+  if (!opts || !opts.silent) showLoading('Loading assistant from the database…');
+  const data = await api('openAssistant', { assistantId });
+  state.assistant = data.assistant;
+  state.notes = data.notes;
+  state.instructions = data.instructions;
+  if (!activeSection || !state.workspace.sections.some(s => s.section_key === activeSection)) {
+    activeSection = state.workspace.sections[0].section_key;
+  }
+  renderAll();
+  if (!opts || !opts.silent) { clearStatus(); revealApp(); }
+}
+
+function revealApp() {
+  el('workspaceView').hidden = false;
+  el('selectorBtn').hidden = false;
+  el('settingsBtn').hidden = false;
+}
+
+/* =========================================================
+   STATUS AREA (loading / errors / setup guidance)
+   ========================================================= */
+function showLoading(msg) {
+  el('statusArea').innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'loading-state';
+  box.innerHTML = '<span class="spinner" aria-hidden="true"></span><span></span>';
+  box.querySelector('span:last-child').textContent = msg;
+  el('statusArea').appendChild(box);
+}
+
+function clearStatus() { el('statusArea').innerHTML = ''; }
+
+function showBootError(err) {
+  const message = String((err && err.message) || err);
+  el('statusArea').innerHTML = '';
+  const box = document.createElement('div');
+
+  if (/^Unknown action:/i.test(message)) {
+    // The web app is reachable but still runs the starter script —
+    // it does not have the Assistant Studio actions yet.
+    box.className = 'banner banner-setup';
+    box.innerHTML =
+      '<h3>One step left: update your Apps Script</h3>' +
+      '<p>Your web app is reachable, but the deployed script doesn’t have the Assistant Studio database actions yet (it answered: <code></code>).</p>' +
+      '<ol>' +
+      '<li>Open the <b>AI Projects</b> Google Sheet → <b>Extensions → Apps Script</b>.</li>' +
+      '<li>Replace the code with <code>apps-script/Code.gs</code> from this repository. Your <code>ANTHROPIC_API_KEY</code> in Script Properties is kept.</li>' +
+      '<li><b>Deploy → Manage deployments → Edit → Version: New version</b>. Editing the existing deployment keeps this same URL.</li>' +
+      '</ol>' +
+      '<div class="banner-actions"><button class="btn-primary" id="retryBtn">Check again</button></div>';
+    box.querySelector('code').textContent = message;
+  } else {
+    box.className = 'banner banner-error';
+    box.innerHTML =
+      '<h3>Couldn’t load from the database</h3>' +
+      '<p><code></code></p>' +
+      '<div class="banner-actions"><button class="btn-primary" id="retryBtn">Try again</button></div>';
+    box.querySelector('code').textContent = message;
+  }
+  el('statusArea').appendChild(box);
+  el('retryBtn').addEventListener('click', boot);
+}
+
+function showSetupOk() {
+  const box = document.createElement('div');
+  box.className = 'banner banner-setup';
+  box.innerHTML =
+    '<h3>Connected — no assistants yet</h3>' +
+    '<p>The database is reachable but the assistants tab has no rows. Create your first assistant to start taking notes.</p>' +
+    '<div class="banner-actions"><button class="btn-primary" id="firstAssistantBtn">+ New assistant</button></div>';
+  el('statusArea').appendChild(box);
+  el('firstAssistantBtn').addEventListener('click', createAssistantFlow);
+}
+
+function renderShellForEmptyWorkspace() {
+  el('selectorBtn').hidden = false;
+  el('currentAssistant').textContent = 'No assistants';
+  renderSelectorMenu();
+}
+
+/* =========================================================
+   RENDER — everything comes from state (i.e., the database)
+   ========================================================= */
+function renderAll() {
+  el('assistantTitle').textContent = state.assistant.name + '.';
+  el('assistantSummary').textContent = state.assistant.summary ||
+    'Plan it across the tabs below. Every note you save is kept as a new version in the database.';
+  el('currentAssistant').textContent = state.assistant.name;
+  renderTabs();
+  renderPanes();
+  renderSettings();
+  renderSelectorMenu();
+}
+
+function tileHTML(color, iconKey, size) {
+  return '<span class="tile ' + size + '" style="background:' + escapeAttr(color || '#6E6E73') + '" aria-hidden="true">' + iconFor(iconKey) + '</span>';
 }
 
 function renderTabs() {
-  el('tabs').innerHTML = SECTIONS.map(s => `
-    <button class="tab ${s.id === activeSection ? 'active' : ''}" data-id="${s.id}" role="tab" aria-selected="${s.id === activeSection}">
-      ${tileHTML(s, 'sm')}<span>${s.label}</span>
-    </button>`).join('');
-}
-
-function noteCardHTML(n, isLatest) {
-  return `<li class="note-card">
-    <div class="note-meta">
-      <span class="ver ${isLatest ? 'latest' : ''}">v${n.v}</span>
-      <span class="ts">${n.ts}</span>
-    </div>
-    <div class="note-body"></div>
-  </li>`;
+  el('tabs').innerHTML = state.workspace.sections.map(s =>
+    '<button class="tab ' + (s.section_key === activeSection ? 'active' : '') + '" data-id="' + escapeAttr(s.section_key) + '" role="tab" aria-selected="' + (s.section_key === activeSection) + '">' +
+      tileHTML(s.accent_color, s.icon, 'sm') + '<span>' + escapeText(s.label || s.section_key) + '</span>' +
+    '</button>').join('');
 }
 
 function renderPanes() {
-  el('panes').innerHTML = SECTIONS.map(s => {
-    const isFeatures = s.id === 'features';
-    return `
-    <section class="pane" data-id="${s.id}" ${s.id === activeSection ? '' : 'hidden'} role="tabpanel">
-      <div class="pane-head">
-        <div>
-          <p class="section-kicker">${s.label}</p>
-          <h2 class="section-title">${s.title}</h2>
-          <p class="section-sub">${s.sub}</p>
-        </div>
-        <div class="head-actions">
-          <button class="btn-ai" data-ai="${s.id}">${ICONS.spark}<span>Get AI advice</span></button>
-          ${isFeatures ? `<button class="btn-ai" data-layer="1">${ICONS.spark}<span>Analyze layering</span></button>` : ''}
-        </div>
-      </div>
-      <hr class="rule" />
-      <div class="ai-slot" data-slot="${s.id}"></div>
-      <ul class="notes" data-notes="${s.id}"></ul>
-      <div class="composer">
-        <textarea data-composer="${s.id}" placeholder="Add a note to ${s.label}\u2026" aria-label="Add a note to ${s.label}"></textarea>
-        <div class="composer-actions">
-          <span class="hint">Saved as the next version.</span>
-          <button class="btn-primary" data-save="${s.id}">Save note</button>
-        </div>
-      </div>
-    </section>`;
+  el('panes').innerHTML = state.workspace.sections.map(s => {
+    const isFeatures = s.section_key === 'features';
+    return '' +
+    '<section class="pane" data-id="' + escapeAttr(s.section_key) + '" ' + (s.section_key === activeSection ? '' : 'hidden') + ' role="tabpanel">' +
+      '<div class="pane-head">' +
+        '<div>' +
+          '<p class="section-kicker">' + escapeText(s.label || s.section_key) + '</p>' +
+          '<h2 class="section-title">' + escapeText(sectionTitle(s)) + '</h2>' +
+          '<p class="section-sub">' + escapeText(s.purpose || '') + '</p>' +
+        '</div>' +
+        '<div class="head-actions">' +
+          '<button class="btn-ai" data-ai="' + escapeAttr(s.section_key) + '">' + ICONS.spark + '<span>Get AI advice</span></button>' +
+          (isFeatures ? '<button class="btn-ai" data-layer="' + escapeAttr(s.section_key) + '">' + ICONS.spark + '<span>Analyze layering</span></button>' : '') +
+        '</div>' +
+      '</div>' +
+      '<hr class="rule" />' +
+      '<div class="ai-slot" data-slot="' + escapeAttr(s.section_key) + '"></div>' +
+      '<ul class="notes" data-notes="' + escapeAttr(s.section_key) + '"></ul>' +
+      '<div class="composer">' +
+        '<textarea data-composer="' + escapeAttr(s.section_key) + '" placeholder="Add a note to ' + escapeAttr(s.label || s.section_key) + '…" aria-label="Add a note to ' + escapeAttr(s.label || s.section_key) + '"></textarea>' +
+        '<div class="composer-actions">' +
+          '<span class="hint">Saved to the database as the next version.</span>' +
+          '<button class="btn-primary" data-save="' + escapeAttr(s.section_key) + '">Save note</button>' +
+        '</div>' +
+      '</div>' +
+    '</section>';
   }).join('');
 
-  // Fill note bodies safely (textContent, so typed text can't break layout).
-  SECTIONS.forEach(s => {
-    const ul = document.querySelector(`[data-notes="${s.id}"]`);
-    NOTES[s.id].forEach((n, i) => {
-      const li = document.createElement('li');
-      li.innerHTML = noteCardHTML(n, i === 0);
-      li.querySelector('.note-body').textContent = n.body;
-      ul.appendChild(li.firstElementChild);
-    });
+  state.workspace.sections.forEach(s => renderNotesFor(s.section_key));
+}
+
+function sectionTitle(s) {
+  const titles = {
+    ideas: 'What are you trying to build?',
+    database: 'What does it need to know?',
+    features: 'What should it do?',
+    design: 'How should it look and feel?',
+    deployment: 'Where does it live?'
+  };
+  return titles[s.section_key] || (s.label || s.section_key);
+}
+
+function renderNotesFor(sectionKey) {
+  const ul = document.querySelector('[data-notes="' + cssEscape(sectionKey) + '"]');
+  if (!ul) return;
+  ul.innerHTML = '';
+  const rows = state.notes.filter(n => n.section_key === sectionKey);
+  if (!rows.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'No notes on this tab yet. The first one you save becomes v1 in the database.';
+    ul.appendChild(li);
+    return;
+  }
+  rows.forEach(n => {
+    const li = document.createElement('li');
+    li.className = 'note-card';
+
+    const meta = document.createElement('div');
+    meta.className = 'note-meta';
+    const ver = document.createElement('span');
+    ver.className = 'ver' + (n.is_current ? ' latest' : '');
+    ver.textContent = 'v' + n.version + (n.is_current ? ' · current' : '');
+    meta.appendChild(ver);
+    const ts = document.createElement('span');
+    ts.className = 'ts';
+    ts.textContent = fmtDate(n.created_at);
+    ts.title = n.created_at;
+    meta.appendChild(ts);
+    if (n.author === 'ai') {
+      const au = document.createElement('span');
+      au.className = 'note-author';
+      au.textContent = 'AI';
+      meta.appendChild(au);
+    }
+    li.appendChild(meta);
+
+    if (n.title && n.title !== firstLine(n.body)) {
+      const t = document.createElement('div');
+      t.className = 'note-title';
+      t.textContent = n.title;
+      li.appendChild(t);
+    }
+    const body = document.createElement('div');
+    body.className = 'note-body';
+    body.textContent = n.body;
+    li.appendChild(body);
+
+    ul.appendChild(li);
   });
 }
 
+function currentInstructionsFor(sectionKey) {
+  return state.instructions.find(r => r.section_key === sectionKey && r.is_current) || null;
+}
+
 function renderSettings() {
-  el('settingsList').innerHTML = SECTIONS.map(s => {
-    const v = INSTRUCTIONS[s.id];
-    return `
-    <div class="setting-block">
-      <div class="setting-head">
-        ${tileHTML(s, 'md')}
-        <div>
-          <h3>${s.label}</h3>
-          <div class="role-hint">Instructions used by the AI button on the ${s.label} tab.</div>
-        </div>
-      </div>
-      <div class="field"><label>Role — who is this assistant?</label>
-        <input type="text" data-set="${s.id}.role" value="${escapeAttr(v.role)}" placeholder="e.g. A product-strategy advisor."></div>
-      <div class="field"><label>Task — what is it doing?</label>
-        <input type="text" data-set="${s.id}.task" value="${escapeAttr(v.task)}" placeholder="e.g. Help sharpen the ideas on this tab."></div>
-      <div class="field"><label>Outcome — what should the result be?</label>
-        <input type="text" data-set="${s.id}.outcome" value="${escapeAttr(v.outcome)}" placeholder="e.g. A clearer, more focused concept."></div>
-      <div class="field"><label>Knowledge base — what can it read?</label>
-        <textarea data-set="${s.id}.knowledge" placeholder="e.g. The notes on this tab and the assistant\u2019s purpose.">${escapeText(v.knowledge)}</textarea></div>
-      <div class="field"><label>Rules — anything else to follow?</label>
-        <textarea data-set="${s.id}.rules" placeholder="e.g. Be concrete. One suggestion at a time. No jargon.">${escapeText(v.rules)}</textarea></div>
-    </div>`;
+  el('settingsList').innerHTML = state.workspace.sections.map(s => {
+    const v = currentInstructionsFor(s.section_key) || { role: '', task: '', outcome: '', knowledge_base: '', rules: '', version: null };
+    const versionHint = v.version ? ('Current version in the database: v' + v.version + '.') : 'Nothing saved for this tab yet.';
+    return '' +
+    '<div class="setting-block">' +
+      '<div class="setting-head">' +
+        tileHTML(s.accent_color, s.icon, 'md') +
+        '<div>' +
+          '<h3>' + escapeText(s.label || s.section_key) + '</h3>' +
+          '<div class="role-hint">' + escapeText(versionHint) + ' Used by the AI button on the ' + escapeText(s.label || s.section_key) + ' tab.</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="field"><label>Role — who is this assistant?</label>' +
+        '<input type="text" data-set="' + escapeAttr(s.section_key) + '.role" value="' + escapeAttr(v.role) + '" placeholder="e.g. A product-strategy advisor."></div>' +
+      '<div class="field"><label>Task — what is it doing?</label>' +
+        '<input type="text" data-set="' + escapeAttr(s.section_key) + '.task" value="' + escapeAttr(v.task) + '" placeholder="e.g. Help sharpen the ideas on this tab."></div>' +
+      '<div class="field"><label>Outcome — what should the result be?</label>' +
+        '<input type="text" data-set="' + escapeAttr(s.section_key) + '.outcome" value="' + escapeAttr(v.outcome) + '" placeholder="e.g. A clearer, more focused concept."></div>' +
+      '<div class="field"><label>Knowledge base — what can it read?</label>' +
+        '<textarea data-set="' + escapeAttr(s.section_key) + '.knowledge" placeholder="e.g. The notes on this tab.">' + escapeText(v.knowledge_base) + '</textarea></div>' +
+      '<div class="field"><label>Rules — anything else to follow?</label>' +
+        '<textarea data-set="' + escapeAttr(s.section_key) + '.rules" placeholder="e.g. Be concrete. One suggestion at a time.">' + escapeText(v.rules) + '</textarea></div>' +
+    '</div>';
   }).join('');
 }
 
 function renderSelectorMenu() {
+  const assistants = (state.workspace && state.workspace.assistants) || [];
   el('selectorMenu').innerHTML =
-    ASSISTANTS.map(a => `
-      <button class="menu-item ${a === currentAssistant ? 'active' : ''}" data-assistant="${escapeAttr(a)}" role="menuitem">
-        <span>${a}</span><span class="check">${ICONS.check}</span>
-      </button>`).join('') +
-    `<hr class="menu-sep"/><button class="menu-item new" data-assistant="__new__" role="menuitem">+ New assistant</button>`;
+    assistants.map(a =>
+      '<button class="menu-item ' + (state.assistant && a.assistant_id === state.assistant.assistant_id ? 'active' : '') + '" data-assistant="' + escapeAttr(a.assistant_id) + '" role="menuitem">' +
+        '<span>' + escapeText(a.name) + '</span>' +
+        '<span class="status-chip">' + escapeText(a.status || '') + '</span>' +
+        '<span class="check">' + ICONS.check + '</span>' +
+      '</button>').join('') +
+    '<hr class="menu-sep"/><button class="menu-item new" data-assistant="__new__" role="menuitem">+ New assistant</button>';
 }
 
-/* small escapers for values placed into attributes / textareas */
-function escapeAttr(str){ return String(str).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-function escapeText(str){ return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+/* =========================================================
+   ACTIONS — write to the database, re-render from its answer
+   ========================================================= */
+async function saveNote(sectionKey) {
+  const box = document.querySelector('[data-composer="' + cssEscape(sectionKey) + '"]');
+  const btn = document.querySelector('[data-save="' + cssEscape(sectionKey) + '"]');
+  const text = box.value.trim();
+  if (!text) { box.focus(); return; }
+
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = 'Saving…';
+  try {
+    const data = await api('addNote', {
+      assistantId: state.assistant.assistant_id,
+      sectionKey,
+      body: text
+    });
+    // Authoritative state comes back from the database — no optimistic UI.
+    state.assistant = data.assistant;
+    state.notes = data.notes;
+    state.instructions = data.instructions;
+    renderNotesFor(sectionKey);
+    box.value = '';
+    showToast('Saved v' + data.note.version + ' to the database');
+  } catch (err) {
+    showToast('Save failed: ' + String((err && err.message) || err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+  }
+}
+
+async function runAI(sectionKey, trigger) {
+  const slot = document.querySelector('[data-slot="' + cssEscape(sectionKey) + '"]');
+  const buttons = document.querySelectorAll('[data-ai], [data-layer]');
+  buttons.forEach(b => b.disabled = true);
+
+  slot.innerHTML =
+    '<div class="ai-card"><div class="ai-head">' + ICONS.spark + '<span>AI ADVICE</span></div>' +
+    '<div class="loading-state" style="padding:0"><span class="spinner" aria-hidden="true"></span><span>Reading this tab’s notes and instructions from the database, then asking Claude…</span></div></div>';
+  slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+  try {
+    const data = await api('aiAdvice', {
+      assistantId: state.assistant.assistant_id,
+      sectionKey,
+      trigger
+    });
+    slot.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'ai-card';
+    const head = document.createElement('div');
+    head.className = 'ai-head';
+    head.innerHTML = ICONS.spark + '<span>AI ADVICE</span>';
+    card.appendChild(head);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'ai-body';
+    bodyEl.textContent = data.advice + (data.truncated ? '\n\n[The response hit the length limit and may be incomplete.]' : '');
+    card.appendChild(bodyEl);
+    const note = document.createElement('p');
+    note.className = 'ai-note';
+    note.textContent = data.model + ' · grounded in ' + data.contextNoteIds.length +
+      ' saved note' + (data.contextNoteIds.length === 1 ? '' : 's') +
+      (data.instructionId ? ' · using instructions ' + data.instructionId : ' · no saved instructions for this tab') +
+      ' · logged as ' + data.runId;
+    card.appendChild(note);
+    slot.appendChild(card);
+  } catch (err) {
+    slot.innerHTML = '';
+    const card = document.createElement('div');
+    card.className = 'ai-card error';
+    const head = document.createElement('div');
+    head.className = 'ai-head';
+    head.innerHTML = ICONS.spark + '<span>AI ADVICE — FAILED</span>';
+    card.appendChild(head);
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'ai-body';
+    bodyEl.textContent = String((err && err.message) || err);
+    card.appendChild(bodyEl);
+    slot.appendChild(card);
+  } finally {
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+
+async function saveInstructions() {
+  const btn = el('saveInstructionsBtn');
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = 'Saving…';
+
+  const edits = {};
+  document.querySelectorAll('[data-set]').forEach(input => {
+    const dot = input.dataset.set.indexOf('.');
+    const sec = input.dataset.set.slice(0, dot);
+    const field = input.dataset.set.slice(dot + 1);
+    (edits[sec] = edits[sec] || {})[field] = input.value;
+  });
+
+  let savedTabs = 0;
+  try {
+    for (const s of state.workspace.sections) {
+      const e = edits[s.section_key];
+      if (!e) continue;
+      const cur = currentInstructionsFor(s.section_key) || { role: '', task: '', outcome: '', knowledge_base: '', rules: '' };
+      const changed = e.role !== cur.role || e.task !== cur.task || e.outcome !== cur.outcome ||
+                      e.knowledge !== cur.knowledge_base || e.rules !== cur.rules;
+      if (!changed) continue;
+      const data = await api('saveInstructions', {
+        assistantId: state.assistant.assistant_id,
+        sectionKey: s.section_key,
+        role: e.role, task: e.task, outcome: e.outcome, knowledge: e.knowledge, rules: e.rules
+      });
+      state.assistant = data.assistant;
+      state.notes = data.notes;
+      state.instructions = data.instructions;
+      if (data.changed) savedTabs++;
+    }
+    renderSettings();
+    showToast(savedTabs
+      ? 'Instructions saved to the database (' + savedTabs + ' tab' + (savedTabs === 1 ? '' : 's') + ')'
+      : 'No changes to save');
+  } catch (err) {
+    renderSettings();
+    showToast('Save failed: ' + String((err && err.message) || err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+  }
+}
+
+async function createAssistantFlow() {
+  const name = window.prompt('Name for the new assistant:');
+  if (!name || !name.trim()) return;
+  showLoading('Creating assistant in the database…');
+  try {
+    const data = await api('createAssistant', { name: name.trim() });
+    state.workspace.assistants = data.assistants;
+    await openAssistant(data.assistant.assistant_id, { silent: true });
+    clearStatus();
+    revealApp();
+    showToast('Created ' + data.assistant.name + ' in the database');
+  } catch (err) {
+    showBootError(err);
+  }
+}
 
 /* =========================================================
    INTERACTIONS
@@ -562,102 +896,31 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => t.classList.remove('show'), 1900);
-}
-
-function saveNote(sectionId) {
-  const box = document.querySelector(`[data-composer="${sectionId}"]`);
-  const text = box.value.trim();
-  if (!text) { box.focus(); return; }
-
-  // next version = highest existing + 1
-  const nextV = NOTES[sectionId].reduce((m, n) => Math.max(m, n.v), 0) + 1;
-  const now = new Date().toLocaleDateString('en-US', { month:'short', day:'2-digit', year:'numeric' });
-  const note = { v: nextV, ts: now, body: text };
-  NOTES[sectionId].unshift(note);           // TODO: write a new row to the Google Sheet here
-
-  const ul = document.querySelector(`[data-notes="${sectionId}"]`);
-  // demote the previously-latest badge
-  const prevLatest = ul.querySelector('.ver.latest');
-  if (prevLatest) prevLatest.classList.remove('latest');
-
-  const li = document.createElement('div');
-  li.innerHTML = noteCardHTML(note, true);
-  const card = li.firstElementChild;
-  card.querySelector('.note-body').textContent = text;
-  ul.prepend(card);
-
-  box.value = '';
-  showToast(`Saved as v${nextV}`);
-}
-
-function runAI(sectionId, mode) {
-  const slot = document.querySelector(`[data-slot="${sectionId}"]`);
-  let bodyHTML;
-
-  if (mode === 'layer') {
-    // Special "layering" demonstration for the Features tab.
-    bodyHTML = `
-      <div class="ai-body">
-        Here is one way to layer these features. Build the base first, then add one layer at a time:
-        <ol>
-          <li><b>Base</b> — ask a question, get a cited answer from the product website.</li>
-          <li><b>Layer 1</b> — voice input, so the user can just talk instead of typing.</li>
-          <li><b>Layer 2</b> — listen during a live call and surface answers in real time.</li>
-          <li><b>Layer 3</b> — log every question and any gaps back to your database.</li>
-        </ol>
-      </div>
-      <p class="ai-note">Preview only. Connect your Anthropic key (through your Google Apps Script) to get live, tailored suggestions.</p>`;
-  } else {
-    bodyHTML = `
-      <div class="ai-body">${AI_PREVIEW[sectionId] || 'Example guidance will appear here.'}</div>
-      <p class="ai-note">Preview only. Connect your Anthropic key (through your Google Apps Script) to get live advice based on this tab\u2019s instructions and notes.</p>`;
-  }
-
-  slot.innerHTML = `
-    <div class="ai-card">
-      <div class="ai-head">${ICONS.spark}<span>AI ADVICE \u00B7 PREVIEW</span></div>
-      ${bodyHTML}
-    </div>`;
-  slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  // TODO: replace the canned text above with a real call to your Google Apps Script,
-  //       which holds the Anthropic key and talks to the API on your behalf.
-}
-
-function saveInstructions() {
-  document.querySelectorAll('[data-set]').forEach(input => {
-    const [sec, field] = input.dataset.set.split('.');
-    INSTRUCTIONS[sec][field] = input.value;   // TODO: write these to the Google Sheet
-  });
-  showToast('Instructions saved');
+  showToast._t = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
 function showView(which) {
   const isSettings = which === 'settings';
-  el('workspaceView').hidden = isSettings;
+  el('workspaceView').hidden = isSettings || !state.assistant;
   el('settingsView').hidden = !isSettings;
   el('settingsBtn').classList.toggle('active', isSettings);
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-/* ---------- Wire everything up ---------- */
 document.addEventListener('click', (e) => {
-  // tab switch
   const tab = e.target.closest('.tab');
   if (tab) { switchSection(tab.dataset.id); return; }
 
-  // save note
   const save = e.target.closest('[data-save]');
   if (save) { saveNote(save.dataset.save); return; }
 
-  // AI advice
   const ai = e.target.closest('[data-ai]');
   if (ai) { runAI(ai.dataset.ai, 'advice'); return; }
   const layer = e.target.closest('[data-layer]');
-  if (layer) { runAI('features', 'layer'); return; }
+  if (layer) { runAI(layer.dataset.layer, 'layering'); return; }
 
-  // settings open / close
   if (e.target.closest('#settingsBtn')) {
+    if (!state.assistant) return;
     const goingToSettings = el('settingsView').hidden;
     showView(goingToSettings ? 'settings' : 'workspace');
     return;
@@ -666,7 +929,6 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#homeBtn')) { showView('workspace'); return; }
   if (e.target.closest('#saveInstructionsBtn')) { saveInstructions(); return; }
 
-  // selector open / close
   const selBtn = e.target.closest('#selectorBtn');
   if (selBtn) {
     const menu = el('selectorMenu');
@@ -677,31 +939,40 @@ document.addEventListener('click', (e) => {
   const item = e.target.closest('[data-assistant]');
   if (item) {
     const val = item.dataset.assistant;
-    if (val === '__new__') {
-      showToast('New assistant — connect your Sheet to save it');
-    } else {
-      currentAssistant = val;
-      el('currentAssistant').textContent = val;
-      el('assistantTitle').textContent = val + '.';
-      renderSelectorMenu();
-    }
     el('selectorMenu').classList.remove('open');
     el('selectorBtn').setAttribute('aria-expanded', 'false');
+    if (val === '__new__') {
+      createAssistantFlow();
+    } else if (!state.assistant || val !== state.assistant.assistant_id) {
+      showLoading('Loading assistant from the database…');
+      openAssistant(val, { silent: true })
+        .then(() => { clearStatus(); revealApp(); showView('workspace'); })
+        .catch(showBootError);
+    }
     return;
   }
 
-  // click outside closes the menu
   if (!e.target.closest('.selector')) {
     el('selectorMenu').classList.remove('open');
     el('selectorBtn').setAttribute('aria-expanded', 'false');
   }
 });
 
-/* ---------- First render ---------- */
-renderTabs();
-renderPanes();
-renderSettings();
-renderSelectorMenu();
+/* =========================================================
+   SMALL HELPERS
+   ========================================================= */
+function escapeAttr(str) { return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function escapeText(str) { return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function cssEscape(s) { return (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/"/g, '\\"'); }
+function firstLine(s) { return String(s || '').split('\n')[0].trim(); }
+function fmtDate(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso || '');
+  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+}
+
+/* ---------- First load ---------- */
+boot();
 </script>
 </body>
 </html>
