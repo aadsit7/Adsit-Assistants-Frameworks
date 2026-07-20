@@ -291,6 +291,37 @@
   .field input[type="text"] { background: var(--bg); }
   .settings-actions { display: flex; align-items: center; gap: 14px; margin-top: var(--space-3); }
 
+  /* ---------- Setup wizard ---------- */
+  .wizard-progress {
+    height: 4px; border-radius: var(--radius-pill); background: var(--card);
+    overflow: hidden; margin-bottom: var(--space-3);
+  }
+  .wizard-progress-fill {
+    height: 100%; background: var(--accent); border-radius: var(--radius-pill);
+    transition: width .25s ease;
+  }
+  .wizard-card { background: var(--card); border-radius: var(--radius-card); padding: var(--space-3); }
+  .wizard-head { display: flex; align-items: center; gap: 12px; margin-bottom: var(--space-2); }
+  .wizard-head h3 { font-size: 22px; font-weight: 700; color: var(--ink); }
+  .wizard-head .wizard-purpose { font-size: 13px; color: var(--gray); margin-top: 2px; max-width: 520px; }
+  .wizard-card .field input[type="text"], .wizard-card .field textarea { background: var(--bg); }
+  .wizard-card textarea { min-height: 110px; }
+  .wizard-actions { display: flex; align-items: center; gap: 10px; margin-top: var(--space-2); flex-wrap: wrap; }
+  .wizard-actions .spacer { flex: 1; }
+  .btn-text {
+    background: none; border: 0; color: var(--gray); font-size: 14px; font-weight: 600;
+    padding: 10px 6px;
+  }
+  .btn-text:hover:not(:disabled) { color: var(--ink); }
+  .saved-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 700; color: var(--green);
+    margin-bottom: 10px;
+  }
+  .saved-chip svg { width: 14px; height: 14px; }
+  .wizard-error { font-size: 14px; color: var(--red); margin-top: 10px; white-space: pre-wrap; }
+  .wizard-error:empty { display: none; }
+
   /* ---------- Footer ---------- */
   .foot { max-width: var(--content-max); margin: 0 auto; padding: var(--space-3); border-top: 1px solid var(--hairline); }
   .foot p { font-size: 13px; color: var(--gray-light); }
@@ -386,6 +417,18 @@
         <button class="btn-secondary" id="backBtn">Back to workspace</button>
       </div>
     </section>
+
+    <!-- ============ NEW-ASSISTANT SETUP VIEW ============ -->
+    <section class="view" id="setupView" hidden>
+      <div class="page-head">
+        <p class="kicker" id="wizStepKicker">New assistant</p>
+        <h1 class="page-title" id="wizTitle">Let’s set it up.</h1>
+        <p class="page-sub" id="wizSub"></p>
+      </div>
+      <hr class="rule" />
+      <div class="wizard-progress" aria-hidden="true"><div class="wizard-progress-fill" id="wizProgress" style="width:0%"></div></div>
+      <div id="setupBody"><!-- rendered per step --></div>
+    </section>
   </main>
 
   <footer class="foot">
@@ -459,6 +502,10 @@ const state = {
   instructions: []        // all instruction rows for the current assistant
 };
 
+// Guided new-assistant setup. stepIndex 0 = name step; 1..N = one step per
+// section row from the database. saved/drafts are keyed by section_key.
+const wizard = { active: false, assistant: null, stepIndex: 0, saved: {}, drafts: {} };
+
 const el = (id) => document.getElementById(id);
 let activeSection = null;
 
@@ -489,6 +536,7 @@ async function boot() {
 }
 
 async function openAssistant(assistantId, opts) {
+  wizard.active = false;
   if (!opts || !opts.silent) showLoading('Loading assistant from the database…');
   const data = await api('openAssistant', { assistantId });
   state.assistant = data.assistant;
@@ -560,7 +608,7 @@ function showSetupOk() {
     '<p>The database is reachable but the assistants tab has no rows. Create your first assistant to start taking notes.</p>' +
     '<div class="banner-actions"><button class="btn-primary" id="firstAssistantBtn">+ New assistant</button></div>';
   el('statusArea').appendChild(box);
-  el('firstAssistantBtn').addEventListener('click', createAssistantFlow);
+  el('firstAssistantBtn').addEventListener('click', startWizard);
 }
 
 function renderShellForEmptyWorkspace() {
@@ -862,19 +910,211 @@ async function saveInstructions() {
   }
 }
 
-async function createAssistantFlow() {
-  const name = window.prompt('Name for the new assistant:');
-  if (!name || !name.trim()) return;
-  showLoading('Creating assistant in the database…');
+/* =========================================================
+   NEW-ASSISTANT SETUP WIZARD
+   Name the assistant, then walk each tab from the sections
+   table and save an entry per stage. Every step writes to the
+   database and renders only from the server's answer.
+   ========================================================= */
+function startWizard() {
+  wizard.active = true;
+  wizard.assistant = null;
+  wizard.stepIndex = 0;
+  wizard.saved = {};
+  wizard.drafts = {};
+  clearStatus();
+  showView('setup');
+  renderWizard();
+}
+
+function wizardSections() { return state.workspace.sections; }
+
+function renderWizard() {
+  const sections = wizardSections();
+  const totalSteps = sections.length + 1;
+  el('wizProgress').style.width = Math.max(4, Math.round((wizard.stepIndex / totalSteps) * 100)) + '%';
+
+  const body = el('setupBody');
+  body.innerHTML = '';
+
+  if (wizard.stepIndex === 0) {
+    el('wizStepKicker').textContent = 'New assistant · Step 1 of ' + totalSteps;
+    el('wizTitle').textContent = 'Let’s set it up.';
+    el('wizSub').textContent = 'Name your assistant, then we’ll walk through each stage — ' +
+      sections.map(s => s.label || s.section_key).join(', ') + ' — and save your entries to the database as you go.';
+
+    const card = document.createElement('div');
+    card.className = 'wizard-card';
+    card.innerHTML =
+      '<div class="field"><label>Name — what is this assistant called?</label>' +
+      '<input type="text" id="wizName" placeholder="e.g. Onboarding Buddy" maxlength="120"></div>' +
+      '<div class="field"><label>Summary — one line on what it’s for (optional)</label>' +
+      '<input type="text" id="wizSummary" placeholder="e.g. Walks a new user through setup one step at a time."></div>' +
+      '<div class="wizard-actions">' +
+        '<button class="btn-primary" id="wizCreateBtn">Create &amp; start</button>' +
+        '<span class="spacer"></span>' +
+        '<button class="btn-text" id="wizCancelBtn">Cancel</button>' +
+      '</div>' +
+      '<div class="wizard-error" id="wizError"></div>';
+    body.appendChild(card);
+    el('wizCreateBtn').addEventListener('click', wizardCreate);
+    el('wizCancelBtn').addEventListener('click', cancelWizard);
+    el('wizName').focus();
+    return;
+  }
+
+  const s = sections[wizard.stepIndex - 1];
+  const isLast = wizard.stepIndex === sections.length;
+  el('wizStepKicker').textContent = 'New assistant · Step ' + (wizard.stepIndex + 1) + ' of ' + totalSteps + ' · ' + (s.label || s.section_key);
+  el('wizTitle').textContent = sectionTitle(s);
+  el('wizSub').textContent = 'For “' + wizard.assistant.name + '”. Saved entries become v1 on the ' +
+    (s.label || s.section_key) + ' tab; you can add more versions any time.';
+
+  const card = document.createElement('div');
+  card.className = 'wizard-card';
+
+  const head = document.createElement('div');
+  head.className = 'wizard-head';
+  head.innerHTML = tileHTML(s.accent_color, s.icon, 'md') +
+    '<div><h3>' + escapeText(s.label || s.section_key) + '</h3>' +
+    '<div class="wizard-purpose">' + escapeText(s.purpose || '') + '</div></div>';
+  card.appendChild(head);
+
+  if (wizard.saved[s.section_key]) {
+    const chip = document.createElement('div');
+    chip.className = 'saved-chip';
+    chip.innerHTML = ICONS.check + '<span></span>';
+    chip.querySelector('span').textContent = 'v' + wizard.saved[s.section_key] + ' saved to the database — saving again adds the next version';
+    card.appendChild(chip);
+  }
+
+  const field = document.createElement('div');
+  field.className = 'field';
+  field.innerHTML = '<label>Your entry for this stage</label>' +
+    '<textarea id="wizNote" placeholder="Write your ' + escapeAttr((s.label || s.section_key).toLowerCase()) + ' note…"></textarea>';
+  card.appendChild(field);
+  field.querySelector('#wizNote').value = wizard.drafts[s.section_key] || '';
+
+  const actions = document.createElement('div');
+  actions.className = 'wizard-actions';
+  actions.innerHTML =
+    (wizard.stepIndex > 1 ? '<button class="btn-text" id="wizBackBtn">← Back</button>' : '') +
+    '<span class="spacer"></span>' +
+    '<button class="btn-secondary" id="wizSkipBtn">' + (isLast ? 'Skip &amp; finish' : 'Skip for now') + '</button>' +
+    '<button class="btn-primary" id="wizSaveBtn">' + (isLast ? 'Save &amp; finish' : 'Save &amp; continue') + '</button>';
+  card.appendChild(actions);
+
+  const err = document.createElement('div');
+  err.className = 'wizard-error';
+  err.id = 'wizError';
+  card.appendChild(err);
+
+  const later = document.createElement('div');
+  later.className = 'wizard-actions';
+  later.innerHTML = '<button class="btn-text" id="wizFinishLater">Finish later — keep what’s saved and open the workspace</button>';
+  card.appendChild(later);
+
+  body.appendChild(card);
+  if (el('wizBackBtn')) el('wizBackBtn').addEventListener('click', wizardBack);
+  el('wizSkipBtn').addEventListener('click', wizardSkip);
+  el('wizSaveBtn').addEventListener('click', wizardSaveSection);
+  el('wizFinishLater').addEventListener('click', finishWizard);
+  el('wizNote').focus();
+}
+
+async function wizardCreate() {
+  const name = el('wizName').value.trim();
+  const summary = el('wizSummary').value.trim();
+  el('wizError').textContent = '';
+  if (!name) { el('wizError').textContent = 'Give the assistant a name first.'; el('wizName').focus(); return; }
+  const btn = el('wizCreateBtn');
+  btn.disabled = true; btn.textContent = 'Creating…';
   try {
-    const data = await api('createAssistant', { name: name.trim() });
+    const data = await api('createAssistant', { name, summary });
     state.workspace.assistants = data.assistants;
-    await openAssistant(data.assistant.assistant_id, { silent: true });
+    wizard.assistant = data.assistant;
+    renderSelectorMenu();
+    wizard.stepIndex = 1;
+    renderWizard();
+  } catch (err) {
+    el('wizError').textContent = String((err && err.message) || err);
+    btn.disabled = false; btn.textContent = 'Create & start';
+  }
+}
+
+function stashDraft_() {
+  const s = wizardSections()[wizard.stepIndex - 1];
+  const box = el('wizNote');
+  if (s && box) wizard.drafts[s.section_key] = box.value;
+}
+
+async function wizardSaveSection() {
+  const s = wizardSections()[wizard.stepIndex - 1];
+  const box = el('wizNote');
+  const text = box.value.trim();
+  el('wizError').textContent = '';
+  if (!text) { el('wizError').textContent = 'Write something first — or use Skip.'; box.focus(); return; }
+  const btn = el('wizSaveBtn');
+  const oldLabel = btn.textContent;
+  btn.disabled = true; el('wizSkipBtn').disabled = true; btn.textContent = 'Saving…';
+  try {
+    const data = await api('addNote', {
+      assistantId: wizard.assistant.assistant_id,
+      sectionKey: s.section_key,
+      body: text
+    });
+    wizard.saved[s.section_key] = data.note.version;
+    wizard.drafts[s.section_key] = '';
+    wizardAdvance();
+  } catch (err) {
+    el('wizError').textContent = 'Save failed: ' + String((err && err.message) || err);
+    btn.disabled = false; el('wizSkipBtn').disabled = false; btn.textContent = oldLabel;
+  }
+}
+
+function wizardSkip() { stashDraft_(); wizardAdvance(); }
+
+function wizardBack() {
+  stashDraft_();
+  if (wizard.stepIndex > 1) { wizard.stepIndex--; renderWizard(); }
+}
+
+function wizardAdvance() {
+  if (wizard.stepIndex >= wizardSections().length) { finishWizard(); return; }
+  wizard.stepIndex++;
+  renderWizard();
+}
+
+async function finishWizard() {
+  if (!wizard.assistant) { cancelWizard(); return; }
+  stashDraft_();
+  const a = wizard.assistant;
+  const savedCount = Object.keys(wizard.saved).length;
+  const total = wizardSections().length;
+  wizard.active = false;
+  el('setupView').hidden = true;
+  showLoading('Loading “' + a.name + '” from the database…');
+  try {
+    await openAssistant(a.assistant_id, { silent: true });
     clearStatus();
     revealApp();
-    showToast('Created ' + data.assistant.name + ' in the database');
+    showView('workspace');
+    showToast('Created “' + a.name + '” — ' + savedCount + ' of ' + total + ' stages saved to the database');
   } catch (err) {
     showBootError(err);
+  }
+}
+
+function cancelWizard() {
+  wizard.active = false;
+  el('setupView').hidden = true;
+  clearStatus();
+  if (state.assistant) {
+    showView('workspace');
+  } else {
+    // Empty workspace: back to the "no assistants yet" state.
+    el('workspaceView').hidden = true;
+    showSetupOk();
   }
 }
 
@@ -901,8 +1141,10 @@ function showToast(msg) {
 
 function showView(which) {
   const isSettings = which === 'settings';
-  el('workspaceView').hidden = isSettings || !state.assistant;
+  const isSetup = which === 'setup';
+  el('workspaceView').hidden = isSettings || isSetup || !state.assistant;
   el('settingsView').hidden = !isSettings;
+  el('setupView').hidden = !isSetup;
   el('settingsBtn').classList.toggle('active', isSettings);
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -920,13 +1162,17 @@ document.addEventListener('click', (e) => {
   if (layer) { runAI(layer.dataset.layer, 'layering'); return; }
 
   if (e.target.closest('#settingsBtn')) {
-    if (!state.assistant) return;
+    if (wizard.active || !state.assistant) return;
     const goingToSettings = el('settingsView').hidden;
     showView(goingToSettings ? 'settings' : 'workspace');
     return;
   }
   if (e.target.closest('#backBtn')) { showView('workspace'); return; }
-  if (e.target.closest('#homeBtn')) { showView('workspace'); return; }
+  if (e.target.closest('#homeBtn')) {
+    if (wizard.active) { wizard.assistant ? finishWizard() : cancelWizard(); return; }
+    showView('workspace');
+    return;
+  }
   if (e.target.closest('#saveInstructionsBtn')) { saveInstructions(); return; }
 
   const selBtn = e.target.closest('#selectorBtn');
@@ -942,7 +1188,7 @@ document.addEventListener('click', (e) => {
     el('selectorMenu').classList.remove('open');
     el('selectorBtn').setAttribute('aria-expanded', 'false');
     if (val === '__new__') {
-      createAssistantFlow();
+      startWizard();
     } else if (!state.assistant || val !== state.assistant.assistant_id) {
       showLoading('Loading assistant from the database…');
       openAssistant(val, { silent: true })
