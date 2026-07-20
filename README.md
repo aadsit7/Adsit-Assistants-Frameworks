@@ -73,6 +73,24 @@ a CORS preflight, which Apps Script cannot answer). Every response is
 | `createAssistant` | `name`, optional `summary`/`accentColor`/`icon` | the new `assistant` + fresh `assistants` list |
 | `aiAdvice` | `assistantId`, `sectionKey`, `trigger`: `advice` \| `layering` | `advice`, `model`, `runId`, `contextNoteIds`, `instructionId`, `truncated` |
 
+### Guided new-assistant setup
+
+**+ New assistant** opens an in-page setup flow instead of dropping you into an
+empty workspace:
+
+1. Name the assistant (plus an optional one-line summary) — it is created in
+   the `assistants` tab immediately (`status: draft`), so nothing lives only in
+   the browser.
+2. The flow then walks each stage from your `sections` table in order (Ideas →
+   Database → Features → Design → Deployment). Each **Save & continue** writes
+   that entry to the `notes` tab as `v1` of that stage — server-confirmed
+   before the flow advances, with a green "v1 saved" marker if you step back.
+   **Skip for now** moves on without writing; **Back** revisits a stage
+   (saving again there appends the next version, per the normal rules);
+   **Finish later** keeps everything saved so far and opens the workspace.
+3. Finishing loads the assistant fresh from the database and reports exactly
+   how many stages were saved.
+
 ### Versioning semantics
 
 - `addNote` without `noteGroupId` supersedes the tab's most recent current note
