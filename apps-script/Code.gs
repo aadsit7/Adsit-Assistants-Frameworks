@@ -5,8 +5,11 @@
  * Setup (one time):
  *   1. Open the AI Projects Google Sheet.
  *   2. Extensions → Apps Script. Replace the existing code with this file.
- *      (Your ANTHROPIC_API_KEY in Project Settings → Script Properties is
- *      kept — this file reads the same property.)
+ *      To connect Anthropic access, either paste your key once into
+ *      ANTHROPIC_API_KEY just below — it is saved into Script Properties
+ *      automatically and remembered from then on — or keep using a key
+ *      already set in Project Settings → Script Properties (it is kept;
+ *      this file reads the same property).
  *   3. Deploy → Manage deployments → Edit (pencil) → Version: New version.
  *      Editing the EXISTING deployment keeps your current /exec URL, so the
  *      frontend keeps working without any change.
@@ -58,6 +61,16 @@
  */
 
 var SHEET_ID = '1jNowsAcytrNcZQg3Qc9mFJ0hv-hHWqGescCh3pqfj6E';
+
+/* Anthropic access — set once, remembered automatically.
+ * Paste your key between the quotes and it is saved into this project's
+ * Script Properties on the next request, then reused on every open after
+ * that — no need to enter it in Project Settings, and future pastes of a
+ * fresh Code.gs (with this left blank) keep using the saved key. Once it
+ * has run, you may blank the paste again; the saved copy stays.
+ * Leave blank to keep using a key already saved in Script Properties.
+ */
+var ANTHROPIC_API_KEY = '';
 
 var CONTRACT_VERSION = 4;
 
@@ -317,11 +330,7 @@ function aiAdvice_(body) {
   var sectionKey = requireStr_(body.sectionKey, 'sectionKey');
   var trigger = body.trigger === 'layering' ? 'layering' : 'advice';
 
-  var apiKey = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
-  if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY is not set in this project’s Script Properties ' +
-      '(Apps Script → Project Settings → Script Properties).');
-  }
+  var apiKey = getAnthropicKey_();
 
   var ss = openDb_();
   var assistant = assertAssistant_(ss, assistantId);
@@ -398,11 +407,7 @@ function chatMessage_(body) {
   // so frontends that never send roleAssistantId behave exactly as before.
   var roleId = body.roleAssistantId ? String(body.roleAssistantId).trim() : assistantId;
 
-  var apiKey = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
-  if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY is not set in this project’s Script Properties ' +
-      '(Apps Script → Project Settings → Script Properties).');
-  }
+  var apiKey = getAnthropicKey_();
 
   var ss = openDb_();
   var assistantRows = readTab_(ss, TAB_ASSISTANTS).rows;
@@ -673,6 +678,26 @@ function buildPrompt_(assistant, section, notes, instr, trigger) {
 }
 
 /* ---------- Anthropic API (key stays server-side) ---------- */
+
+/* Resolves the key in this order:
+ *   1. ANTHROPIC_API_KEY pasted at the top of this file — also saved into
+ *      Script Properties so it keeps working after this file is later
+ *      replaced with a copy that leaves the paste blank.
+ *   2. The key already saved in Script Properties.
+ */
+function getAnthropicKey_() {
+  var props = PropertiesService.getScriptProperties();
+  var saved = props.getProperty('ANTHROPIC_API_KEY');
+  var pasted = (typeof ANTHROPIC_API_KEY === 'string') ? ANTHROPIC_API_KEY.trim() : '';
+  if (pasted) {
+    if (pasted !== saved) props.setProperty('ANTHROPIC_API_KEY', pasted);
+    return pasted;
+  }
+  if (saved) return saved;
+  throw new Error('No Anthropic API key is connected yet. Paste it once into ANTHROPIC_API_KEY at the top of ' +
+    'Code.gs — it is saved and remembered automatically — or set ANTHROPIC_API_KEY in Apps Script → ' +
+    'Project Settings → Script Properties.');
+}
 
 function callAnthropic_(apiKey, model, system, messages) {
   var payload = {
