@@ -406,6 +406,44 @@
   .chat-side-empty { font-size: 13px; color: var(--gray); padding: 4px 6px 6px; }
   .chat-side-toggle { display: none; }
 
+  /* Role switching inside a chat — who you're talking with */
+  .tile.xs { width: 20px; height: 20px; }
+  .chat-role-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: var(--space-2);
+  }
+  .chat-role-caption { font-size: 13px; font-weight: 600; color: var(--gray-light); }
+  .role-picker { position: relative; }
+  .role-btn, .role-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: var(--radius-pill);
+    border: 1px solid var(--hairline); background: var(--bg);
+    font-size: 14px; font-weight: 600; color: var(--ink);
+  }
+  .role-btn:hover:not(:disabled) { background: var(--card); }
+  .role-btn > svg { width: 14px; height: 14px; color: var(--gray-light); }
+  .role-btn-name, .role-chip-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .role-menu {
+    position: absolute; top: calc(100% + 8px); left: 0; z-index: 20;
+    min-width: 250px; max-width: 320px; background: var(--bg);
+    border: 1px solid var(--hairline); border-radius: var(--radius-card);
+    padding: 6px; display: none;
+  }
+  .role-menu.open { display: block; }
+  .role-menu .role-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Who wrote each reply */
+  .msg-role {
+    display: flex; align-items: center; gap: 7px; padding: 0 4px;
+    font-size: 12px; font-weight: 700; color: var(--gray);
+  }
+  .role-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0; }
+  .role-divider::before, .role-divider::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
+  .role-divider-chip {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 12px; font-weight: 600; color: var(--gray);
+  }
+
   @media (hover: none) {
     .chat-item-del { display: grid; } /* no hover on touch — keep delete reachable */
   }
@@ -642,7 +680,9 @@ const chatUi = {
   pendingText: '',        // the message being sent right now
   draft: '',              // composer contents, preserved across renders
   sideOpen: false,        // mobile: history list expanded
-  lastTruncated: false    // the reply that just arrived hit the length limit
+  lastTruncated: false,   // the reply that just arrived hit the length limit
+  roleId: null,           // assistant answering right now (null → the chat's own assistant)
+  pendingRoleId: null     // role captured when the in-flight send started
 };
 
 // Guided new-assistant setup. stepIndex 0 = name step; 1..N = one step per
@@ -659,7 +699,7 @@ async function boot() {
   showLoading('Loading your workspace from the AI Projects database…');
   try {
     const ws = await api('listWorkspace');
-    state.workspace = { user: ws.user, sections: ws.sections, assistants: ws.assistants };
+    state.workspace = { user: ws.user, sections: ws.sections, assistants: ws.assistants, contract: ws.contract };
     if (!ws.sections || !ws.sections.length) {
       throw new Error('The sections tab of the AI Projects sheet is empty.');
     }
@@ -690,6 +730,9 @@ async function openAssistant(assistantId, opts) {
   // `chats` — the chat view then shows update instructions instead of a fake list.
   state.chatSupported = Array.isArray(data.chats);
   state.chats = data.chats || [];
+  // Assistant payloads carry the contract too, so a redeployed script (e.g.
+  // role switching becoming available) is picked up without a full reload.
+  if (data.contract) state.workspace.contract = data.contract;
   if (assistantId !== previousId) resetChatUi();
   if (!activeSection || !state.workspace.sections.some(s => s.section_key === activeSection)) {
     activeSection = state.workspace.sections[0].section_key;
@@ -707,6 +750,8 @@ function resetChatUi() {
   chatUi.pendingText = '';
   chatUi.draft = '';
   chatUi.lastTruncated = false;
+  chatUi.roleId = null;
+  chatUi.pendingRoleId = null;
 }
 
 function revealApp() {
@@ -1081,14 +1126,86 @@ async function saveInstructions() {
    rows of the open chat. Sending calls the backend, which asks
    Claude and writes both messages to the sheet; the thread then
    re-renders from the server's authoritative response.
+
+   Roles: the same chat can be answered by different assistants. chatUi.roleId
+   is who answers next (the "Talking with" picker); every stored message row
+   carries the assistant_id that produced it, so the thread labels each reply
+   with its role's icon and name and marks every hand-off with a divider.
+   Switching needs contract v4 in the deployed script — on an older script the
+   picker is hidden and chat behaves exactly as before.
    ========================================================= */
+function assistantById(id) {
+  const list = (state.workspace && state.workspace.assistants) || [];
+  for (let i = 0; i < list.length; i++) if (list[i].assistant_id === id) return list[i];
+  return null;
+}
+
+function roleInfo(id) {
+  const a = assistantById(id);
+  if (a) return { id: a.assistant_id, name: a.name, icon: a.icon || 'spark', color: a.accent_color || '#6E6E73' };
+  return { id: id, name: 'Assistant', icon: 'spark', color: '#6E6E73' };
+}
+
+function roleSwitchingSupported() {
+  return Number(state.workspace && state.workspace.contract) >= 4;
+}
+
+function ensureChatRole() {
+  if (!chatUi.roleId || !assistantById(chatUi.roleId)) {
+    chatUi.roleId = state.assistant ? state.assistant.assistant_id : null;
+  }
+}
+
+function roleBarHTML(role, assistants, canSwitch) {
+  const chip = tileHTML(role.color, role.icon, 'xs');
+  if (!canSwitch) {
+    const hint = assistants.length > 1
+      ? ' title="Switching roles mid-chat needs the updated apps-script/Code.gs — deploy a new version to enable it."'
+      : '';
+    return '<div class="chat-role-bar"><span class="chat-role-caption">Talking with</span>' +
+      '<span class="role-chip"' + hint + '>' + chip +
+      '<span class="role-chip-name">' + escapeText(role.name) + '</span></span></div>';
+  }
+  return '<div class="chat-role-bar"><span class="chat-role-caption">Talking with</span>' +
+    '<div class="role-picker">' +
+      '<button class="role-btn" id="rolePickerBtn" aria-haspopup="true" aria-expanded="false" ' +
+        'aria-label="Switch who you are talking with"' + (chatUi.busy || chatUi.loading ? ' disabled' : '') + '>' +
+        chip + '<span class="role-btn-name">' + escapeText(role.name) + '</span>' + ICONS.chevron +
+      '</button>' +
+      '<div class="role-menu" id="roleMenu" role="menu">' +
+        assistants.map(a =>
+          '<button class="menu-item' + (a.assistant_id === role.id ? ' active' : '') + '" data-role="' + escapeAttr(a.assistant_id) + '" role="menuitem">' +
+            tileHTML(a.accent_color || '#6E6E73', a.icon || 'spark', 'xs') +
+            '<span class="role-name">' + escapeText(a.name) + '</span>' +
+            '<span class="check">' + ICONS.check + '</span>' +
+          '</button>').join('') +
+      '</div>' +
+    '</div></div>';
+}
+
+function roleDividerEl(roleId) {
+  const info = roleInfo(roleId);
+  const div = document.createElement('div');
+  div.className = 'role-divider';
+  div.innerHTML = '<span class="role-divider-chip">' + tileHTML(info.color, info.icon, 'xs') + '<span></span></span>';
+  div.querySelector('.role-divider-chip span:last-child').textContent = 'Now talking with ' + info.name;
+  return div;
+}
+
 function renderChat() {
   const body = el('chatBody');
   if (!body) return;
   if (!state.assistant) { body.innerHTML = ''; return; }
 
-  el('chatSub').textContent = 'Chat about “' + state.assistant.name + '” — replies are grounded in its saved notes. ' +
-    'Every conversation is stored in the database and synced when you come back.';
+  ensureChatRole();
+  const assistants = (state.workspace && state.workspace.assistants) || [];
+  const canSwitch = roleSwitchingSupported() && assistants.length > 1;
+
+  el('chatSub').textContent = canSwitch
+    ? 'Chat about “' + state.assistant.name + '” — and switch who answers any time. Each reply is labeled with the ' +
+      'role that wrote it and grounded in that role’s saved notes. Every conversation is stored in the database.'
+    : 'Chat about “' + state.assistant.name + '” — replies are grounded in its saved notes. ' +
+      'Every conversation is stored in the database and synced when you come back.';
 
   if (!state.chatSupported) {
     body.innerHTML =
@@ -1106,13 +1223,18 @@ function renderChat() {
     return;
   }
 
+  const role = roleInfo(chatUi.roleId);
+  const isOwnRole = role.id === state.assistant.assistant_id;
   const hadFocus = document.activeElement && document.activeElement.id === 'chatInput';
   body.innerHTML =
     '<div class="chat-layout">' +
       '<div class="chat-main">' +
+        roleBarHTML(role, assistants, canSwitch) +
         '<div class="chat-thread" id="chatThread" aria-live="polite"></div>' +
         '<div class="chat-composer">' +
-          '<textarea id="chatInput" placeholder="Message about “' + escapeAttr(state.assistant.name) + '”…" ' +
+          '<textarea id="chatInput" placeholder="' + (isOwnRole
+            ? 'Message about “' + escapeAttr(state.assistant.name) + '”…'
+            : 'Message “' + escapeAttr(role.name) + '” about “' + escapeAttr(state.assistant.name) + '”…') + '" ' +
             'aria-label="Chat message"></textarea>' +
           '<div class="composer-actions">' +
             '<span class="hint">Enter to send · Shift+Enter for a new line. Saved to the database.</span>' +
@@ -1197,21 +1319,33 @@ function renderChatThread() {
   }
 
   if (!chatUi.messages.length && !chatUi.busy && !chatUi.error) {
+    const role = roleInfo(chatUi.roleId);
+    const isOwnRole = role.id === state.assistant.assistant_id;
     const empty = document.createElement('div');
     empty.className = 'chat-empty';
     empty.innerHTML =
       '<div class="chat-empty-icon">' + ICONS.chat + '</div>' +
       '<p class="chat-empty-title">Start a conversation.</p>' +
       '<p class="chat-empty-sub"></p>';
-    empty.querySelector('.chat-empty-sub').textContent =
-      'Ask anything about “' + state.assistant.name + '” — replies use the notes saved in your database. ' +
-      'Every message is stored there too, so you can pick this up again any time.';
+    empty.querySelector('.chat-empty-sub').textContent = isOwnRole
+      ? 'Ask anything about “' + state.assistant.name + '” — replies use the notes saved in your database. ' +
+        'Every message is stored there too, so you can pick this up again any time.'
+      : 'You’re talking with “' + role.name + '” in this chat about “' + state.assistant.name + '” — replies use ' +
+        'the notes saved for “' + role.name + '” and are labeled so you can follow who said what.';
     thread.appendChild(empty);
     return;
   }
 
+  // A divider marks every hand-off to a different role; the baseline is the
+  // chat's own assistant, so single-role conversations look exactly as before.
+  let lastRoleId = state.assistant.assistant_id;
   chatUi.messages.forEach((m, i) => {
     const isLast = i === chatUi.messages.length - 1;
+    if (m.role === 'assistant') {
+      const rid = m.assistant_id || state.assistant.assistant_id;
+      if (rid !== lastRoleId) thread.appendChild(roleDividerEl(rid));
+      lastRoleId = rid;
+    }
     thread.appendChild(chatMsgRow(m, isLast && chatUi.lastTruncated));
   });
 
@@ -1224,10 +1358,13 @@ function renderChatThread() {
     bubble.textContent = chatUi.pendingText;
     pending.appendChild(bubble);
     thread.appendChild(pending);
-    // …and a typing indicator while Claude answers.
+    // …and a typing indicator while the selected role answers.
+    const pendingRole = roleInfo(chatUi.pendingRoleId || chatUi.roleId);
+    if (pendingRole.id !== lastRoleId) thread.appendChild(roleDividerEl(pendingRole.id));
     const typing = document.createElement('div');
     typing.className = 'msg-row assistant';
-    typing.innerHTML = '<div class="msg msg-typing"><span class="spinner" aria-hidden="true"></span><span>Asking Claude…</span></div>';
+    typing.innerHTML = '<div class="msg msg-typing"><span class="spinner" aria-hidden="true"></span><span></span></div>';
+    typing.querySelector('.msg-typing span:last-child').textContent = 'Asking ' + pendingRole.name + '…';
     thread.appendChild(typing);
   }
 
@@ -1246,6 +1383,15 @@ function renderChatThread() {
 function chatMsgRow(m, truncated) {
   const row = document.createElement('div');
   row.className = 'msg-row ' + (m.role === 'assistant' ? 'assistant' : 'user');
+  if (m.role === 'assistant') {
+    // Every reply is labeled with the icon and name of the role that wrote it.
+    const info = roleInfo(m.assistant_id || (state.assistant && state.assistant.assistant_id));
+    const who = document.createElement('div');
+    who.className = 'msg-role';
+    who.innerHTML = tileHTML(info.color, info.icon, 'xs') + '<span></span>';
+    who.querySelector('span:last-child').textContent = info.name;
+    row.appendChild(who);
+  }
   const bubble = document.createElement('div');
   bubble.className = 'msg';
   bubble.textContent = m.content;
@@ -1266,9 +1412,11 @@ async function sendChat() {
   const text = (input ? input.value : '').trim();
   if (!text) { if (input) input.focus(); return; }
 
+  ensureChatRole();
   chatUi.busy = true;
   chatUi.error = null;
   chatUi.pendingText = text;
+  chatUi.pendingRoleId = chatUi.roleId;
   chatUi.draft = '';
   chatUi.lastTruncated = false;
   renderChat();
@@ -1276,6 +1424,9 @@ async function sendChat() {
   try {
     const params = { assistantId: state.assistant.assistant_id, message: text };
     if (chatUi.id) params.chatId = chatUi.id;
+    // Only sent when the deployed script understands it (contract v4) — an
+    // older backend would silently answer as the wrong role otherwise.
+    if (roleSwitchingSupported()) params.roleAssistantId = chatUi.roleId;
     const data = await api('chatMessage', params);
     // Authoritative thread and history come back from the database.
     chatUi.id = data.chat.chat_id;
@@ -1288,6 +1439,7 @@ async function sendChat() {
   } finally {
     chatUi.busy = false;
     chatUi.pendingText = '';
+    chatUi.pendingRoleId = null;
     renderChat();
     const box = el('chatInput');
     if (box) box.focus();
@@ -1305,6 +1457,11 @@ async function openChatById(chatId) {
     const data = await api('openChat', { chatId });
     chatUi.id = data.chat.chat_id;
     chatUi.messages = data.messages;
+    // Pick the conversation back up with whoever answered last.
+    const lastReply = data.messages.slice().reverse().find(m => m.role === 'assistant');
+    chatUi.roleId = (lastReply && lastReply.assistant_id && assistantById(lastReply.assistant_id))
+      ? lastReply.assistant_id
+      : (state.assistant ? state.assistant.assistant_id : null);
   } catch (err) {
     showToast('Couldn’t open that conversation: ' + String((err && err.message) || err));
   } finally {
@@ -1319,6 +1476,7 @@ function newChat() {
   chatUi.messages = [];
   chatUi.error = null;
   chatUi.lastTruncated = false;
+  chatUi.roleId = state.assistant ? state.assistant.assistant_id : null;
   renderChat();
   const box = el('chatInput');
   if (box) box.focus();
@@ -1620,6 +1778,25 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#newChatBtn')) { newChat(); return; }
   if (e.target.closest('#chatSendBtn')) { sendChat(); return; }
   if (e.target.closest('#chatRecheckBtn')) { recheckChatSupport(); return; }
+  const roleBtn = e.target.closest('#rolePickerBtn');
+  if (roleBtn) {
+    const menu = el('roleMenu');
+    if (menu) {
+      const open = menu.classList.toggle('open');
+      roleBtn.setAttribute('aria-expanded', open);
+    }
+    return;
+  }
+  const roleItem = e.target.closest('[data-role]');
+  if (roleItem) {
+    if (!chatUi.busy && !chatUi.loading && assistantById(roleItem.dataset.role)) {
+      chatUi.roleId = roleItem.dataset.role;
+      renderChat(); // re-render closes the menu and updates the bar + composer
+      const box = el('chatInput');
+      if (box) box.focus();
+    }
+    return;
+  }
   const sideToggle = e.target.closest('#chatSideToggle');
   if (sideToggle) {
     chatUi.sideOpen = !chatUi.sideOpen;
@@ -1672,6 +1849,14 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.selector')) {
     el('selectorMenu').classList.remove('open');
     el('selectorBtn').setAttribute('aria-expanded', 'false');
+  }
+  if (!e.target.closest('.role-picker')) {
+    const roleMenu = el('roleMenu');
+    if (roleMenu) {
+      roleMenu.classList.remove('open');
+      const rb = el('rolePickerBtn');
+      if (rb) rb.setAttribute('aria-expanded', 'false');
+    }
   }
 });
 

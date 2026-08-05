@@ -26,9 +26,14 @@
  *                                    → { ok, advice, model, runId, contextNoteIds, instructionId, truncated }
  *   POST { action:"openChat", chatId }
  *                                    → { ok, chat, messages }
- *   POST { action:"chatMessage", assistantId, chatId?, message }
+ *   POST { action:"chatMessage", assistantId, chatId?, message, roleAssistantId? }
  *                                    → { ok, chat, messages, chats, model, truncated }
- *                                      (no chatId starts a new chat, titled from the first message)
+ *                                      (no chatId starts a new chat, titled from the first message;
+ *                                       roleAssistantId lets a DIFFERENT assistant answer inside the
+ *                                       same chat — the reply is grounded in that role's saved notes
+ *                                       and its message row stores that assistant_id, so the thread
+ *                                       always shows who answered. Omitted → the chat's own assistant
+ *                                       answers, exactly as before.)
  *   POST { action:"archiveChat", chatId }
  *                                    → { ok, chats }
  *
@@ -46,11 +51,15 @@
  *     row in chat_messages, appended in order, and every conversation is a
  *     row in chats. The chats/chat_messages tabs are created automatically
  *     with the right headers the first time they are needed.
+ *   - A chat can include replies from more than one assistant ("role"). The
+ *     chat row keeps the assistant that started the conversation — that is
+ *     whose history it appears in — while each chat_messages row stores the
+ *     assistant_id of the role that was answering when it was written.
  */
 
 var SHEET_ID = '1jNowsAcytrNcZQg3Qc9mFJ0hv-hHWqGescCh3pqfj6E';
 
-var CONTRACT_VERSION = 3;
+var CONTRACT_VERSION = 4;
 
 var TAB_USERS = 'users';
 var TAB_ASSISTANTS = 'assistants';
@@ -385,6 +394,9 @@ function chatMessage_(body) {
   var assistantId = requireStr_(body.assistantId, 'assistantId');
   var message = requireStr_(body.message, 'message');
   var chatId = body.chatId ? String(body.chatId).trim() : '';
+  // The role that answers this message. Defaults to the chat's own assistant,
+  // so frontends that never send roleAssistantId behave exactly as before.
+  var roleId = body.roleAssistantId ? String(body.roleAssistantId).trim() : assistantId;
 
   var apiKey = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
   if (!apiKey) {
@@ -393,29 +405,49 @@ function chatMessage_(body) {
   }
 
   var ss = openDb_();
-  var assistant = assertAssistant_(ss, assistantId);
+  var assistantRows = readTab_(ss, TAB_ASSISTANTS).rows;
+  var assistant = null;      // owns the chat (whose history it lives in)
+  var roleAssistant = null;  // answers this message
+  var namesById = {};
+  for (var r = 0; r < assistantRows.length; r++) {
+    namesById[assistantRows[r].assistant_id] = assistantRows[r].name;
+    if (assistantRows[r].assistant_id === assistantId) assistant = assistantRows[r];
+    if (assistantRows[r].assistant_id === roleId) roleAssistant = assistantRows[r];
+  }
+  if (!assistant) throw new Error('Assistant not found: ' + assistantId);
+  if (!roleAssistant) throw new Error('Assistant not found: ' + roleId);
   if (chatId) {
     var existing = findChat_(ss, chatId);
     if (existing.assistant_id !== assistantId) throw new Error('That chat belongs to a different assistant.');
   }
 
   // Conversation context: the saved messages of this chat (capped), then the
-  // new user message. The reply is generated BEFORE anything is written, so a
-  // failed AI call writes nothing and the message can simply be sent again.
+  // new user message. Replies that came from a different role than the one
+  // answering now are labeled with that role's name, so the current role never
+  // mistakes them for its own words. The reply is generated BEFORE anything is
+  // written, so a failed AI call writes nothing and the message can simply be
+  // sent again.
   var prior = chatId ? chatMessagesFor_(ss, chatId) : [];
+  var multiRole = roleId !== assistantId;
   var msgs = [];
   var used = 0;
   for (var i = prior.length - 1; i >= 0 && msgs.length < CHAT_CONTEXT_MAX_MESSAGES; i--) {
+    var isReply = prior[i].role === 'assistant';
     var content = String(prior[i].content || '');
+    if (isReply && prior[i].assistant_id && prior[i].assistant_id !== roleId) {
+      multiRole = true;
+      content = '[Reply from "' + (namesById[prior[i].assistant_id] || 'another assistant') + '"]\n' + content;
+    }
     if (used + content.length > CHAT_CONTEXT_MAX_CHARS) break;
     used += content.length;
-    msgs.unshift({ role: prior[i].role === 'assistant' ? 'assistant' : 'user', content: content });
+    msgs.unshift({ role: isReply ? 'assistant' : 'user', content: content });
   }
   while (msgs.length && msgs[0].role !== 'user') msgs.shift(); // Claude expects a user turn first
   msgs.push({ role: 'user', content: message });
 
   var model = preferredModel_(ss);
-  var result = callAnthropic_(apiKey, model, buildChatSystem_(ss, assistant), msgs);
+  var system = buildChatSystem_(ss, roleAssistant, { multiRole: multiRole, chatOwnerName: assistant.name });
+  var result = callAnthropic_(apiKey, model, system, msgs);
 
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -437,11 +469,13 @@ function chatMessage_(body) {
       });
     }
 
+    // Both rows carry the assistant_id of the role this exchange was with —
+    // that is how the thread knows (and shows) who answered each message.
     var msgsTab = ensureTab_(ss, TAB_CHAT_MESSAGES, CHAT_MESSAGES_HEADERS);
     appendRow_(ss, TAB_CHAT_MESSAGES, msgsTab.headers, {
       message_id: 'msg_' + shortId_(),
       chat_id: chatId,
-      assistant_id: assistantId,
+      assistant_id: roleId,
       role: 'user',
       content: clip_(message, CELL_TEXT_LIMIT),
       model: '',
@@ -451,7 +485,7 @@ function chatMessage_(body) {
     appendRow_(ss, TAB_CHAT_MESSAGES, msgsTab.headers, {
       message_id: 'msg_' + shortId_(),
       chat_id: chatId,
-      assistant_id: assistantId,
+      assistant_id: roleId,
       role: 'assistant',
       content: clip_(result.text, CELL_TEXT_LIMIT),
       model: result.model || model,
@@ -534,8 +568,10 @@ function listChatsFor_(ss, assistantId) {
 }
 
 /* The chat system prompt is built only from database content: the assistant
- * row plus the CURRENT version of every note, grouped by tab. */
-function buildChatSystem_(ss, assistant) {
+ * row plus the CURRENT version of every note, grouped by tab. `assistant` is
+ * the ROLE that answers (not necessarily the chat's owner); opts.multiRole
+ * adds the ground rules for conversations where several roles take part. */
+function buildChatSystem_(ss, assistant, opts) {
   var sections = readTab_(ss, TAB_SECTIONS).rows;
   sections.sort(function (a, b) { return Number(a.sort_order || 0) - Number(b.sort_order || 0); });
 
@@ -578,6 +614,16 @@ function buildChatSystem_(ss, assistant) {
   } else {
     sys.push('No notes are saved in the database for this assistant yet. You can still discuss and plan freely — ' +
       'but if the user asks about saved content, be clear that nothing is stored yet.');
+  }
+
+  if (opts && opts.multiRole) {
+    sys.push('This conversation includes more than one role — the user can switch which assistant answers. ' +
+      'Earlier replies that came from other roles are prefixed with a label like [Reply from "Name"]; those were ' +
+      'not written by you. You are "' + assistant.name + '": answer only as this role, grounded in your own ' +
+      'notes above. Never prefix your reply with a bracketed label and never answer on another role\'s behalf.' +
+      (opts.chatOwnerName && opts.chatOwnerName !== assistant.name
+        ? ' The user started this conversation while working on "' + opts.chatOwnerName + '" and has switched to you for your perspective.'
+        : ''));
   }
   return sys.join('\n\n');
 }
@@ -700,6 +746,9 @@ function assistantPayload_(ss, assistantId) {
   var instructions = readTab_(ss, TAB_INSTRUCTIONS).rows.filter(function (r) { return r.assistant_id === assistantId; });
   return {
     ok: true,
+    // The contract rides along so the page can detect a redeployed script
+    // (e.g. role switching becoming available) without a full reload.
+    contract: CONTRACT_VERSION,
     assistant: assistant,
     notes: notes.map(normalizeBoolFields_),
     instructions: instructions.map(normalizeBoolFields_),

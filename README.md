@@ -3,7 +3,9 @@
 A single-page workspace (`index.html`) for planning AI assistants across five tabs
 (Ideas, Database, Features, Design, Deployment), backed by the **AI Projects**
 Google Sheet through a Google Apps Script web app. It also has a **Chat** view —
-persistent conversations with a history sidebar, stored in the same sheet.
+persistent conversations with a history sidebar, stored in the same sheet. Within
+one conversation you can switch which assistant ("role") answers, and every reply
+is labeled with the icon and name of the role that wrote it.
 
 ```
 index.html  (GitHub Pages / browser)
@@ -39,7 +41,9 @@ in the database.**
   shows that provenance under each result.
 - Chats follow the same rules. Every message — yours and the assistant's — is a
   row in `chat_messages`, appended in order and never edited; every conversation
-  is a row in `chats`. The history sidebar and the open thread render **only
+  is a row in `chats`. Each message row stores the `assistant_id` of the role
+  that was answering when it was written, which is exactly what the thread's
+  per-reply role labels render from. The history sidebar and the open thread render **only
   from the sheet's rows**, re-synced each time an assistant loads. Removing a
   chat from history archives the row (`status: archived`); nothing is erased.
 - Failures are shown in full (banner or toast with the real error), never
@@ -83,14 +87,36 @@ assistant:
   since every chat is stored there, you can pull an old one up any time, from
   any device. The trash icon removes a chat from history (archives the row).
 
+### Switching roles in the same chat
+
+The **Talking with** picker above the thread lets a *different* assistant
+answer inside the same conversation — ask your marketing assistant something,
+then switch to the legal one for its opinion without leaving the thread:
+
+- Every reply is labeled with the **icon and name of the role that wrote it**,
+  and a divider marks each hand-off (“Now talking with …”), so it's easy to
+  follow who said what.
+- Replies are always grounded in the **responding role's own saved notes**, and
+  earlier replies from other roles are labeled in the model's context so a role
+  never mistakes them for its own words.
+- Each `chat_messages` row stores the `assistant_id` of the role that produced
+  that exchange; the chat row keeps the assistant the conversation was started
+  with, which is whose history sidebar it appears in.
+- Opening an old conversation resumes with whoever answered last; **+ New
+  chat** starts back with the workspace's current assistant.
+- Role switching needs contract **v4** in the deployed Apps Script. On an older
+  deployment the picker is hidden and chat behaves exactly as before — update
+  `apps-script/Code.gs` and deploy a new version (same steps as above) to
+  enable it.
+
 The `chats` and `chat_messages` tabs are **created automatically** in the AI
 Projects sheet the first time they're needed — no manual sheet setup. If the
 deployed Apps Script is older than this contract, the Chat view shows the
 exact update steps instead of a non-working UI.
 
-## API contract (version 3)
+## API contract (version 4)
 
-`GET /exec` → `{ "ok": true, "service": "ai-projects-assistant", "version": 3, "actions": [...] }`
+`GET /exec` → `{ "ok": true, "service": "ai-projects-assistant", "version": 4, "actions": [...] }`
 
 All real calls are `POST /exec` with a JSON body (sent as `text/plain` to avoid
 a CORS preflight, which Apps Script cannot answer). Every response is
@@ -105,12 +131,16 @@ a CORS preflight, which Apps Script cannot answer). Every response is
 | `createAssistant` | `name`, optional `summary`/`accentColor`/`icon` | the new `assistant` + fresh `assistants` list |
 | `aiAdvice` | `assistantId`, `sectionKey`, `trigger`: `advice` \| `layering` | `advice`, `model`, `runId`, `contextNoteIds`, `instructionId`, `truncated` |
 | `openChat` | `chatId` | the `chat` row + its `messages` in conversation order |
-| `chatMessage` | `assistantId`, `message`, optional `chatId` (omit to start a new chat) | updated `chat`, all `messages`, fresh `chats` list, `model`, `truncated` |
+| `chatMessage` | `assistantId`, `message`, optional `chatId` (omit to start a new chat), optional `roleAssistantId` (a different assistant answers in the same chat; defaults to `assistantId`) | updated `chat`, all `messages`, fresh `chats` list, `model`, `truncated` |
 | `archiveChat` | `chatId` | fresh `chats` list (the row is archived, not deleted) |
 
 `openAssistant` (and every payload built from it) now also returns `chats` —
 the non-archived chat rows for that assistant, most recently active first —
-which is how history syncs on every load.
+which is how history syncs on every load. Assistant payloads also carry
+`contract`, so the page detects a redeployed script (e.g. role switching
+becoming available) without a full reload; the frontend only sends
+`roleAssistantId` when the deployed contract is ≥ 4, so an older backend is
+never asked to answer as a role it doesn't understand.
 
 ### Guided new-assistant setup
 
