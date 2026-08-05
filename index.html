@@ -789,7 +789,7 @@ function showBootError(err) {
       '<p>Your web app is reachable, but the deployed script doesn’t have the Assistant Studio database actions yet (it answered: <code></code>).</p>' +
       '<ol>' +
       '<li>Open the <b>AI Projects</b> Google Sheet → <b>Extensions → Apps Script</b>.</li>' +
-      '<li>Replace the code with <code>apps-script/Code.gs</code> from this repository. Your <code>ANTHROPIC_API_KEY</code> in Script Properties is kept.</li>' +
+      '<li>Replace the code with <code>apps-script/Code.gs</code> from this repository. To connect Anthropic access, paste your key once into <code>ANTHROPIC_API_KEY</code> at the top of the file — it’s saved and remembered automatically. (A key already saved in Script Properties is kept.)</li>' +
       '<li><b>Deploy → Manage deployments → Edit → Version: New version</b>. Editing the existing deployment keeps this same URL.</li>' +
       '</ol>' +
       '<div class="banner-actions"><button class="btn-primary" id="retryBtn">Check again</button></div>';

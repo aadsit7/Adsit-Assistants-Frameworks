@@ -56,7 +56,12 @@ matching backend code into the Apps Script project attached to the sheet:
 
 1. Open the **AI Projects** Google Sheet → **Extensions → Apps Script**.
 2. Replace the code with the contents of [`apps-script/Code.gs`](apps-script/Code.gs).
-   - Your `ANTHROPIC_API_KEY` in **Project Settings → Script Properties** is
+   - To connect Anthropic access, paste your key **once** into
+     `ANTHROPIC_API_KEY` at the top of the file — it is saved into Script
+     Properties automatically and remembered from then on, so you never have
+     to enter it in settings again (later code updates can leave the paste
+     blank).
+   - A key already set in **Project Settings → Script Properties** is
      untouched — this file reads the same property.
 3. **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy.**
    - Editing the *existing* deployment keeps your current `/exec` URL, so the
