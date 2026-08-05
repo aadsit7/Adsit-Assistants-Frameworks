@@ -24,6 +24,13 @@
  *                                    → { ok, assistant, assistants }
  *   POST { action:"aiAdvice", assistantId, sectionKey, trigger:"advice"|"layering" }
  *                                    → { ok, advice, model, runId, contextNoteIds, instructionId, truncated }
+ *   POST { action:"openChat", chatId }
+ *                                    → { ok, chat, messages }
+ *   POST { action:"chatMessage", assistantId, chatId?, message }
+ *                                    → { ok, chat, messages, chats, model, truncated }
+ *                                      (no chatId starts a new chat, titled from the first message)
+ *   POST { action:"archiveChat", chatId }
+ *                                    → { ok, chats }
  *
  * Every response is JSON with ok:true, or { ok:false, error } on failure.
  *
@@ -35,11 +42,15 @@
  *   - AI advice is generated ONLY from database content (the tab's saved
  *     instructions + notes) and every run is logged to ai_runs with the
  *     exact context note ids and instruction version used.
+ *   - Chats are stored the same way: every message (user and assistant) is a
+ *     row in chat_messages, appended in order, and every conversation is a
+ *     row in chats. The chats/chat_messages tabs are created automatically
+ *     with the right headers the first time they are needed.
  */
 
 var SHEET_ID = '1jNowsAcytrNcZQg3Qc9mFJ0hv-hHWqGescCh3pqfj6E';
 
-var CONTRACT_VERSION = 2;
+var CONTRACT_VERSION = 3;
 
 var TAB_USERS = 'users';
 var TAB_ASSISTANTS = 'assistants';
@@ -47,6 +58,18 @@ var TAB_SECTIONS = 'sections';
 var TAB_NOTES = 'notes';
 var TAB_INSTRUCTIONS = 'instructions';
 var TAB_AI_RUNS = 'ai_runs';
+var TAB_CHATS = 'chats';
+var TAB_CHAT_MESSAGES = 'chat_messages';
+
+// Headers used when the chat tabs are created for the first time.
+var CHATS_HEADERS = ['chat_id', 'assistant_id', 'title', 'status', 'message_count', 'created_at', 'updated_at', 'created_by'];
+var CHAT_MESSAGES_HEADERS = ['message_id', 'chat_id', 'assistant_id', 'role', 'content', 'model', 'created_at', 'created_by'];
+
+var CHAT_TITLE_LIMIT = 60;
+var CHAT_CONTEXT_MAX_MESSAGES = 30;    // prior messages sent back to Claude
+var CHAT_CONTEXT_MAX_CHARS = 24000;
+var CHAT_NOTE_CLIP = 1200;             // per-note cap inside the chat system prompt
+var CHAT_NOTES_MAX_CHARS = 20000;
 
 var ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 var ANTHROPIC_VERSION = '2023-06-01';
@@ -56,7 +79,7 @@ var RETRYABLE_STATUS = [429, 500, 502, 503, 529];
 var MAX_RETRIES = 2;
 var CELL_TEXT_LIMIT = 45000; // Sheets caps cells at 50k chars
 
-var ACTIONS = ['listWorkspace', 'openAssistant', 'addNote', 'saveInstructions', 'createAssistant', 'aiAdvice'];
+var ACTIONS = ['listWorkspace', 'openAssistant', 'addNote', 'saveInstructions', 'createAssistant', 'aiAdvice', 'openChat', 'chatMessage', 'archiveChat'];
 
 /* ---------- HTTP entry points ---------- */
 
@@ -79,6 +102,9 @@ function doPost(e) {
     if (action === 'saveInstructions') return json_(saveInstructions_(body));
     if (action === 'createAssistant')  return json_(createAssistant_(body));
     if (action === 'aiAdvice')         return json_(aiAdvice_(body));
+    if (action === 'openChat')         return json_(openChat_(body));
+    if (action === 'chatMessage')      return json_(chatMessage_(body));
+    if (action === 'archiveChat')      return json_(archiveChat_(body));
     return json_({ ok: false, error: 'Unknown action: ' + action });
   } catch (err) {
     return json_({ ok: false, error: String((err && err.message) || err) });
@@ -311,7 +337,7 @@ function aiAdvice_(body) {
 
   var model = preferredModel_(ss);
   var prompt = buildPrompt_(assistant, section, allNotes, instr, trigger);
-  var result = callAnthropic_(apiKey, model, prompt.system, prompt.user);
+  var result = callAnthropic_(apiKey, model, prompt.system, [{ role: 'user', content: prompt.user }]);
 
   var runId = 'run_' + shortId_();
   var aiRuns = readTab_(ss, TAB_AI_RUNS);
@@ -339,6 +365,221 @@ function aiAdvice_(body) {
     instructionId: instr ? instr.instruction_id : null,
     truncated: result.truncated
   };
+}
+
+/* ---------- Chat (persistent conversations) ----------
+ * chats:          one row per conversation (chat_id, assistant_id, title, …).
+ * chat_messages:  one row per message, appended in order — sheet order IS the
+ *                 conversation order, and rows are never edited or deleted.
+ * Archiving a chat only flips its status; nothing is erased.
+ */
+
+function openChat_(body) {
+  var chatId = requireStr_(body.chatId, 'chatId');
+  var ss = openDb_();
+  var chat = findChat_(ss, chatId);
+  return { ok: true, chat: normalizeBoolFields_(chat), messages: chatMessagesFor_(ss, chatId) };
+}
+
+function chatMessage_(body) {
+  var assistantId = requireStr_(body.assistantId, 'assistantId');
+  var message = requireStr_(body.message, 'message');
+  var chatId = body.chatId ? String(body.chatId).trim() : '';
+
+  var apiKey = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
+  if (!apiKey) {
+    throw new Error('ANTHROPIC_API_KEY is not set in this project’s Script Properties ' +
+      '(Apps Script → Project Settings → Script Properties).');
+  }
+
+  var ss = openDb_();
+  var assistant = assertAssistant_(ss, assistantId);
+  if (chatId) {
+    var existing = findChat_(ss, chatId);
+    if (existing.assistant_id !== assistantId) throw new Error('That chat belongs to a different assistant.');
+  }
+
+  // Conversation context: the saved messages of this chat (capped), then the
+  // new user message. The reply is generated BEFORE anything is written, so a
+  // failed AI call writes nothing and the message can simply be sent again.
+  var prior = chatId ? chatMessagesFor_(ss, chatId) : [];
+  var msgs = [];
+  var used = 0;
+  for (var i = prior.length - 1; i >= 0 && msgs.length < CHAT_CONTEXT_MAX_MESSAGES; i--) {
+    var content = String(prior[i].content || '');
+    if (used + content.length > CHAT_CONTEXT_MAX_CHARS) break;
+    used += content.length;
+    msgs.unshift({ role: prior[i].role === 'assistant' ? 'assistant' : 'user', content: content });
+  }
+  while (msgs.length && msgs[0].role !== 'user') msgs.shift(); // Claude expects a user turn first
+  msgs.push({ role: 'user', content: message });
+
+  var model = preferredModel_(ss);
+  var result = callAnthropic_(apiKey, model, buildChatSystem_(ss, assistant), msgs);
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var now = isoNow_();
+    var userId = ownerUserId_(ss);
+    var chatsTab = ensureTab_(ss, TAB_CHATS, CHATS_HEADERS);
+    if (!chatId) {
+      chatId = 'chat_' + shortId_();
+      appendRow_(ss, TAB_CHATS, chatsTab.headers, {
+        chat_id: chatId,
+        assistant_id: assistantId,
+        title: clip_(firstLine_(message), CHAT_TITLE_LIMIT),
+        status: 'active',
+        message_count: 0,
+        created_at: now,
+        updated_at: now,
+        created_by: userId
+      });
+    }
+
+    var msgsTab = ensureTab_(ss, TAB_CHAT_MESSAGES, CHAT_MESSAGES_HEADERS);
+    appendRow_(ss, TAB_CHAT_MESSAGES, msgsTab.headers, {
+      message_id: 'msg_' + shortId_(),
+      chat_id: chatId,
+      assistant_id: assistantId,
+      role: 'user',
+      content: clip_(message, CELL_TEXT_LIMIT),
+      model: '',
+      created_at: now,
+      created_by: userId
+    });
+    appendRow_(ss, TAB_CHAT_MESSAGES, msgsTab.headers, {
+      message_id: 'msg_' + shortId_(),
+      chat_id: chatId,
+      assistant_id: assistantId,
+      role: 'assistant',
+      content: clip_(result.text, CELL_TEXT_LIMIT),
+      model: result.model || model,
+      created_at: isoNow_(),
+      created_by: 'ai'
+    });
+
+    // Re-read after the writes so the response (and the chat row's counters)
+    // reflect exactly what is in the sheet.
+    var messages = chatMessagesFor_(ss, chatId);
+    var freshChats = readTab_(ss, TAB_CHATS);
+    for (var j = 0; j < freshChats.rows.length; j++) {
+      if (freshChats.rows[j].chat_id === chatId) {
+        updateCells_(ss, TAB_CHATS, freshChats, freshChats.rows[j]._row,
+          { updated_at: isoNow_(), message_count: String(messages.length) });
+        break;
+      }
+    }
+
+    var chats = listChatsFor_(ss, assistantId);
+    var chat = null;
+    for (var k = 0; k < chats.length; k++) {
+      if (chats[k].chat_id === chatId) { chat = chats[k]; break; }
+    }
+    return {
+      ok: true,
+      chat: chat || { chat_id: chatId },
+      messages: messages,
+      chats: chats,
+      model: result.model || model,
+      truncated: result.truncated
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function archiveChat_(body) {
+  var chatId = requireStr_(body.chatId, 'chatId');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var ss = openDb_();
+    var tab = ensureTab_(ss, TAB_CHATS, CHATS_HEADERS);
+    var chat = null;
+    for (var i = 0; i < tab.rows.length; i++) {
+      if (tab.rows[i].chat_id === chatId) { chat = tab.rows[i]; break; }
+    }
+    if (!chat) throw new Error('Chat not found: ' + chatId);
+    updateCells_(ss, TAB_CHATS, tab, chat._row, { status: 'archived', updated_at: isoNow_() });
+    return { ok: true, chats: listChatsFor_(ss, chat.assistant_id) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function findChat_(ss, chatId) {
+  var rows = ensureTab_(ss, TAB_CHATS, CHATS_HEADERS).rows;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].chat_id === chatId && rows[i].status !== 'archived') return rows[i];
+  }
+  throw new Error('Chat not found: ' + chatId);
+}
+
+function chatMessagesFor_(ss, chatId) {
+  var rows = ensureTab_(ss, TAB_CHAT_MESSAGES, CHAT_MESSAGES_HEADERS).rows;
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].chat_id === chatId) out.push(normalizeBoolFields_(rows[i]));
+  }
+  return out; // append-only tab: sheet order is conversation order
+}
+
+function listChatsFor_(ss, assistantId) {
+  var rows = ensureTab_(ss, TAB_CHATS, CHATS_HEADERS).rows.filter(function (c) {
+    return c.assistant_id === assistantId && c.status !== 'archived';
+  });
+  rows.sort(function (a, b) { return String(b.updated_at).localeCompare(String(a.updated_at)); });
+  return rows.map(normalizeBoolFields_);
+}
+
+/* The chat system prompt is built only from database content: the assistant
+ * row plus the CURRENT version of every note, grouped by tab. */
+function buildChatSystem_(ss, assistant) {
+  var sections = readTab_(ss, TAB_SECTIONS).rows;
+  sections.sort(function (a, b) { return Number(a.sort_order || 0) - Number(b.sort_order || 0); });
+
+  var notes = readTab_(ss, TAB_NOTES).rows.filter(function (n) {
+    return n.assistant_id === assistant.assistant_id && isTrue_(n.is_current) && n.status !== 'archived';
+  });
+  sortNewestFirst_(notes);
+
+  var sys = [];
+  sys.push('You are the planning copilot for "' + assistant.name + '" — an AI assistant the user is planning ' +
+    'inside a workspace called Assistant Studio.');
+  if (assistant.summary) sys.push('About this assistant: ' + assistant.summary);
+  sys.push('Help the user think through and plan this assistant across its stages (' +
+    sections.map(function (s) { return s.label || s.section_key; }).join(', ') +
+    '). Be concrete and practical. This is a conversation: answer directly, keep replies reasonably brief, ' +
+    'and ask a short clarifying question only when it genuinely helps.');
+
+  if (notes.length) {
+    sys.push('Saved notes from the user’s database (the current version of each note thread, grouped by tab). ' +
+      'When your answer draws on a note, cite its id in the form [note_id]. If the user asks about project ' +
+      'details the notes do not contain, say exactly what is missing instead of guessing.');
+    var used = 0;
+    var omitted = 0;
+    for (var i = 0; i < sections.length; i++) {
+      var s = sections[i];
+      var lines = [];
+      for (var j = 0; j < notes.length; j++) {
+        var n = notes[j];
+        if (n.section_key !== s.section_key) continue;
+        var bodyText = String(n.body || '');
+        if (bodyText.length > CHAT_NOTE_CLIP) bodyText = bodyText.slice(0, CHAT_NOTE_CLIP) + ' …[truncated]';
+        var line = '- [' + n.note_id + ']' + (n.title ? ' ' + n.title + ':' : '') + ' ' + bodyText;
+        if (used + line.length > CHAT_NOTES_MAX_CHARS) { omitted++; continue; }
+        used += line.length;
+        lines.push(line);
+      }
+      if (lines.length) sys.push('Tab "' + (s.label || s.section_key) + '":\n' + lines.join('\n'));
+    }
+    if (omitted) sys.push('(' + omitted + ' more saved note' + (omitted === 1 ? ' was' : 's were') + ' omitted here for length.)');
+  } else {
+    sys.push('No notes are saved in the database for this assistant yet. You can still discuss and plan freely — ' +
+      'but if the user asks about saved content, be clear that nothing is stored yet.');
+  }
+  return sys.join('\n\n');
 }
 
 /* ---------- Prompt building (database content only) ---------- */
@@ -387,13 +628,13 @@ function buildPrompt_(assistant, section, notes, instr, trigger) {
 
 /* ---------- Anthropic API (key stays server-side) ---------- */
 
-function callAnthropic_(apiKey, model, system, user) {
+function callAnthropic_(apiKey, model, system, messages) {
   var payload = {
     model: model,
     max_tokens: MAX_TOKENS,
     thinking: { type: 'adaptive' },
     system: system,
-    messages: [{ role: 'user', content: user }]
+    messages: messages
   };
 
   var lastError = 'Anthropic request failed';
@@ -461,7 +702,11 @@ function assistantPayload_(ss, assistantId) {
     ok: true,
     assistant: assistant,
     notes: notes.map(normalizeBoolFields_),
-    instructions: instructions.map(normalizeBoolFields_)
+    instructions: instructions.map(normalizeBoolFields_),
+    // The chat list rides along on every assistant payload, so history is in
+    // sync whenever the page (re)loads an assistant. The frontend uses its
+    // absence to detect an older deployed script.
+    chats: listChatsFor_(ss, assistantId)
   };
 }
 
@@ -479,6 +724,25 @@ function publicUser_(u) {
 
 function openDb_() {
   return SpreadsheetApp.openById(SHEET_ID);
+}
+
+/* Like readTab_, but creates the tab (with the given header row) if it does
+ * not exist yet — used for the chat tabs so no manual sheet setup is needed.
+ * No LockService here: this can run inside an already-held script lock, and
+ * Apps Script locks are not reentrant. The one-time creation race is handled
+ * by re-checking after a failed insert. */
+function ensureTab_(ss, name, headers) {
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    try {
+      sheet = ss.insertSheet(name);
+      sheet.appendRow(headers);
+    } catch (e) {
+      sheet = ss.getSheetByName(name); // another request created it first
+      if (!sheet) throw e;
+    }
+  }
+  return readTab_(ss, name);
 }
 
 function readTab_(ss, name) {
