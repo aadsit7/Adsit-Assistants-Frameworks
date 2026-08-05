@@ -2,7 +2,8 @@
 
 A single-page workspace (`index.html`) for planning AI assistants across five tabs
 (Ideas, Database, Features, Design, Deployment), backed by the **AI Projects**
-Google Sheet through a Google Apps Script web app.
+Google Sheet through a Google Apps Script web app. It also has a **Chat** view —
+persistent conversations with a history sidebar, stored in the same sheet.
 
 ```
 index.html  (GitHub Pages / browser)
@@ -12,7 +13,8 @@ Apps Script web app  (apps-script/Code.gs — your /exec URL)
     │                         │
     ▼                         ▼
 AI Projects Google Sheet   Anthropic API (key stays in Script Properties)
-(users, assistants, sections, notes, instructions, knowledge_base, ai_runs)
+(users, assistants, sections, notes, instructions, knowledge_base, ai_runs,
+ chats, chat_messages)
 ```
 
 ## Accuracy first
@@ -35,6 +37,11 @@ in the database.**
   instead of guessing. Every run is logged to `ai_runs` with the exact
   `context_note_ids`, `instruction_id`, model, prompt, and response, and the UI
   shows that provenance under each result.
+- Chats follow the same rules. Every message — yours and the assistant's — is a
+  row in `chat_messages`, appended in order and never edited; every conversation
+  is a row in `chats`. The history sidebar and the open thread render **only
+  from the sheet's rows**, re-synced each time an assistant loads. Removing a
+  chat from history archives the row (`status: archived`); nothing is erased.
 - Failures are shown in full (banner or toast with the real error), never
   papered over with placeholder content.
 
@@ -56,9 +63,34 @@ matching backend code into the Apps Script project attached to the sheet:
 Until step 3 is done, the page detects that the deployed script doesn't have the
 database actions yet and shows these instructions instead of fake data.
 
-## API contract (version 2)
+## Chat & history
 
-`GET /exec` → `{ "ok": true, "service": "ai-projects-assistant", "version": 2, "actions": [...] }`
+The chat bubble in the top bar opens the **Chat** view for the current
+assistant:
+
+- The conversation thread sits on the left; **History** is the sidebar on the
+  right, listing every conversation for this assistant (newest first) with its
+  title, last-activity time, and message count. On phones the sidebar folds
+  into a `History (n)` toggle above the thread.
+- **+ New chat** starts a fresh conversation. It isn't written to the sheet
+  until you send the first message — the chat is then created and titled from
+  that message.
+- Sending a message asks Claude (grounded in the assistant's current saved
+  notes, citing `note_id`s) and writes **both** messages to `chat_messages`;
+  the thread you see afterwards is the server's read-back of those rows. If the
+  AI call fails, nothing is written and your message is put back in the box.
+- Click any history entry to load that conversation fresh from the sheet —
+  since every chat is stored there, you can pull an old one up any time, from
+  any device. The trash icon removes a chat from history (archives the row).
+
+The `chats` and `chat_messages` tabs are **created automatically** in the AI
+Projects sheet the first time they're needed — no manual sheet setup. If the
+deployed Apps Script is older than this contract, the Chat view shows the
+exact update steps instead of a non-working UI.
+
+## API contract (version 3)
+
+`GET /exec` → `{ "ok": true, "service": "ai-projects-assistant", "version": 3, "actions": [...] }`
 
 All real calls are `POST /exec` with a JSON body (sent as `text/plain` to avoid
 a CORS preflight, which Apps Script cannot answer). Every response is
@@ -72,6 +104,13 @@ a CORS preflight, which Apps Script cannot answer). Every response is
 | `saveInstructions` | `assistantId`, `sectionKey`, `role`, `task`, `outcome`, `knowledge`, `rules` | `changed` + fresh payload (no duplicate row if nothing changed) |
 | `createAssistant` | `name`, optional `summary`/`accentColor`/`icon` | the new `assistant` + fresh `assistants` list |
 | `aiAdvice` | `assistantId`, `sectionKey`, `trigger`: `advice` \| `layering` | `advice`, `model`, `runId`, `contextNoteIds`, `instructionId`, `truncated` |
+| `openChat` | `chatId` | the `chat` row + its `messages` in conversation order |
+| `chatMessage` | `assistantId`, `message`, optional `chatId` (omit to start a new chat) | updated `chat`, all `messages`, fresh `chats` list, `model`, `truncated` |
+| `archiveChat` | `chatId` | fresh `chats` list (the row is archived, not deleted) |
+
+`openAssistant` (and every payload built from it) now also returns `chats` —
+the non-archived chat rows for that assistant, most recently active first —
+which is how history syncs on every load.
 
 ### Guided new-assistant setup
 

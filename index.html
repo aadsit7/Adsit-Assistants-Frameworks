@@ -23,6 +23,10 @@
       the Anthropic key) and is generated only from the notes and
       instructions stored in the database. Each result shows its
       model, run id, and how many notes grounded it.
+    - Chat conversations live in the database too: every message
+      is a row in chat_messages, the history sidebar lists the
+      chats tab, and both are re-synced whenever an assistant is
+      loaded. The thread you see is always the server's answer.
     - Failures are shown, never papered over.
   ============================================================
 -->
@@ -322,6 +326,108 @@
   .wizard-error { font-size: 14px; color: var(--red); margin-top: 10px; white-space: pre-wrap; }
   .wizard-error:empty { display: none; }
 
+  /* ---------- Chat ---------- */
+  .chat-layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 292px;
+    gap: var(--space-3); align-items: start;
+  }
+  .chat-main { min-width: 0; }
+
+  .chat-thread {
+    display: flex; flex-direction: column; gap: 14px;
+    min-height: 260px; max-height: min(60vh, 620px);
+    overflow-y: auto; padding: 4px 2px;
+    overscroll-behavior: contain;
+  }
+  .msg-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .msg-row.user { align-items: flex-end; }
+  .msg {
+    max-width: 82%; padding: 10px 14px; border-radius: 18px;
+    font-size: 16px; line-height: 1.45;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .msg-row.user .msg { background: var(--accent); color: #fff; border-bottom-right-radius: 6px; }
+  .msg-row.assistant .msg { background: var(--card); color: var(--ink); border-bottom-left-radius: 6px; }
+  .msg-row.pending { opacity: .55; }
+  .msg-meta { font-size: 11px; color: var(--gray-light); padding: 0 6px; }
+  .msg-typing { display: flex; align-items: center; gap: 10px; }
+  .msg-typing .spinner { width: 14px; height: 14px; border-width: 2px; }
+
+  .chat-empty { text-align: center; padding: var(--space-4) var(--space-3); margin: auto 0; }
+  .chat-empty-icon {
+    width: 52px; height: 52px; margin: 0 auto 14px; border-radius: var(--radius-tile);
+    background: var(--card); color: var(--gray); display: grid; place-items: center;
+  }
+  .chat-empty-icon svg { width: 26px; height: 26px; }
+  .chat-empty-title { font-size: 19px; font-weight: 700; color: var(--ink); }
+  .chat-empty-sub { font-size: 14px; color: var(--gray); margin-top: 6px; max-width: 420px; margin-left: auto; margin-right: auto; }
+
+  .chat-composer { margin-top: var(--space-2); }
+  .chat-composer textarea { min-height: 56px; }
+
+  .chat-side {
+    background: var(--card); border-radius: var(--radius-card);
+    padding: var(--space-2); position: sticky; top: 76px;
+  }
+  .chat-side-top { display: flex; gap: 8px; }
+  .btn-new-chat {
+    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 10px 16px; border-radius: var(--radius-pill);
+    background: var(--bg); color: var(--accent);
+    border: 1px solid var(--accent); font-size: 14px; font-weight: 600;
+  }
+  .btn-new-chat:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 8%, white); }
+  .btn-new-chat svg { width: 15px; height: 15px; }
+  .side-label {
+    font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--gray-light); margin: 16px 6px 8px;
+  }
+  .chat-list { display: flex; flex-direction: column; gap: 3px; max-height: 48vh; overflow-y: auto; }
+  .chat-item { position: relative; display: flex; }
+  .chat-item-main {
+    flex: 1; min-width: 0; text-align: left; background: none; border: 0;
+    border-radius: 10px; padding: 9px 32px 9px 10px;
+  }
+  .chat-item-main:hover { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+  .chat-item.active .chat-item-main { background: var(--bg); }
+  .chat-item-title {
+    display: block; font-size: 14px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-item-meta { display: block; font-size: 12px; color: var(--gray-light); margin-top: 1px; }
+  .chat-item-del {
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    width: 26px; height: 26px; border: 0; background: none; border-radius: 8px;
+    color: var(--gray-light); display: none; place-items: center;
+  }
+  .chat-item:hover .chat-item-del, .chat-item-del:focus-visible { display: grid; }
+  .chat-item-del:hover { color: var(--red); background: color-mix(in srgb, var(--bg) 70%, transparent); }
+  .chat-item-del svg { width: 14px; height: 14px; }
+  .chat-side-empty { font-size: 13px; color: var(--gray); padding: 4px 6px 6px; }
+  .chat-side-toggle { display: none; }
+
+  @media (hover: none) {
+    .chat-item-del { display: grid; } /* no hover on touch — keep delete reachable */
+  }
+
+  @media (max-width: 860px) {
+    .chat-layout { grid-template-columns: 1fr; }
+    .chat-side { position: static; order: -1; }
+    .chat-side-toggle {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 10px 14px; border-radius: var(--radius-pill);
+      border: 1px solid var(--hairline); background: var(--bg);
+      font-size: 14px; font-weight: 600; color: var(--ink);
+    }
+    .chat-side-toggle svg { width: 14px; height: 14px; color: var(--gray-light); transition: transform .15s ease; }
+    .chat-side.open .chat-side-toggle svg { transform: rotate(180deg); }
+    .chat-side .side-label, .chat-side .chat-list { display: none; }
+    .chat-side.open .side-label { display: block; }
+    .chat-side.open .chat-list { display: flex; max-height: 40vh; }
+    .chat-thread { max-height: 52vh; }
+    .msg { max-width: 90%; }
+  }
+
   /* ---------- Footer ---------- */
   .foot { max-width: var(--content-max); margin: 0 auto; padding: var(--space-3); border-top: 1px solid var(--hairline); }
   .foot p { font-size: 13px; color: var(--gray-light); }
@@ -375,6 +481,12 @@
           <div class="selector-menu" id="selectorMenu" role="menu"><!-- filled from the database --></div>
         </div>
 
+        <button class="icon-btn" id="chatBtn" aria-label="Chat" title="Chat" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/>
+          </svg>
+        </button>
+
         <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
@@ -418,6 +530,17 @@
       </div>
     </section>
 
+    <!-- ============ CHAT VIEW ============ -->
+    <section class="view" id="chatView" hidden>
+      <div class="page-head">
+        <p class="kicker">Chat</p>
+        <h1 class="page-title">Talk it through.</h1>
+        <p class="page-sub" id="chatSub"></p>
+      </div>
+      <hr class="rule" />
+      <div id="chatBody"><!-- rendered from state (i.e., the database) --></div>
+    </section>
+
     <!-- ============ NEW-ASSISTANT SETUP VIEW ============ -->
     <section class="view" id="setupView" hidden>
       <div class="page-head">
@@ -457,7 +580,11 @@ const ICONS = {
   design: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.5-1L18 9.5a2 2 0 0 0-2.8-2.8L5.8 16.2 4 20Z"/><path d="M13.5 8.5l2.8 2.8"/></svg>',
   deploy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v9.5"/><path d="M8 8l4-4 4 4"/><path d="M5.5 20h13"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5c.6 4 1.5 4.9 5.5 5.5-4 .6-4.9 1.5-5.5 5.5-.6-4-1.5-4.9-5.5-5.5 4-.6 4.9-1.5 5.5-5.5Z"/><path d="M18 15.5c.3 1.8.7 2.2 2.5 2.5-1.8.3-2.2.7-2.5 2.5-.3-1.8-.7-2.2-2.5-2.5 1.8-.3 2.2-.7 2.5-2.5Z"/></svg>',
-  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>'
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>'
 };
 const iconFor = (key) => ICONS[key] || ICONS.idea;
 
@@ -499,7 +626,23 @@ const state = {
   workspace: null,        // { user, sections, assistants }
   assistant: null,        // current assistant row
   notes: [],              // all note rows for the current assistant (newest first)
-  instructions: []        // all instruction rows for the current assistant
+  instructions: [],       // all instruction rows for the current assistant
+  chats: [],              // chat rows for the current assistant (most recent first)
+  chatSupported: true     // false when the deployed script predates chat (no `chats` in payloads)
+};
+
+// Chat UI state. Messages are only ever set from server responses; `draft`
+// and `pendingText` exist so the composer survives re-renders and failures.
+const chatUi = {
+  id: null,               // current chat_id (null = a fresh, unsaved chat)
+  messages: [],           // message rows of the open chat, in conversation order
+  busy: false,            // a send is in flight
+  loading: false,         // a history item is being opened
+  error: null,            // last send error, shown in the thread
+  pendingText: '',        // the message being sent right now
+  draft: '',              // composer contents, preserved across renders
+  sideOpen: false,        // mobile: history list expanded
+  lastTruncated: false    // the reply that just arrived hit the length limit
 };
 
 // Guided new-assistant setup. stepIndex 0 = name step; 1..N = one step per
@@ -537,11 +680,17 @@ async function boot() {
 
 async function openAssistant(assistantId, opts) {
   wizard.active = false;
+  const previousId = state.assistant && state.assistant.assistant_id;
   if (!opts || !opts.silent) showLoading('Loading assistant from the database…');
   const data = await api('openAssistant', { assistantId });
   state.assistant = data.assistant;
   state.notes = data.notes;
   state.instructions = data.instructions;
+  // Chat history syncs on every load. An old deployed script won't include
+  // `chats` — the chat view then shows update instructions instead of a fake list.
+  state.chatSupported = Array.isArray(data.chats);
+  state.chats = data.chats || [];
+  if (assistantId !== previousId) resetChatUi();
   if (!activeSection || !state.workspace.sections.some(s => s.section_key === activeSection)) {
     activeSection = state.workspace.sections[0].section_key;
   }
@@ -549,10 +698,22 @@ async function openAssistant(assistantId, opts) {
   if (!opts || !opts.silent) { clearStatus(); revealApp(); }
 }
 
+function resetChatUi() {
+  chatUi.id = null;
+  chatUi.messages = [];
+  chatUi.busy = false;
+  chatUi.loading = false;
+  chatUi.error = null;
+  chatUi.pendingText = '';
+  chatUi.draft = '';
+  chatUi.lastTruncated = false;
+}
+
 function revealApp() {
   el('workspaceView').hidden = false;
   el('selectorBtn').hidden = false;
   el('settingsBtn').hidden = false;
+  el('chatBtn').hidden = false;
 }
 
 /* =========================================================
@@ -629,6 +790,7 @@ function renderAll() {
   renderPanes();
   renderSettings();
   renderSelectorMenu();
+  renderChat();
 }
 
 function tileHTML(color, iconKey, size) {
@@ -800,6 +962,7 @@ async function saveNote(sectionKey) {
     state.assistant = data.assistant;
     state.notes = data.notes;
     state.instructions = data.instructions;
+    if (Array.isArray(data.chats)) state.chats = data.chats;
     renderNotesFor(sectionKey);
     box.value = '';
     showToast('Saved v' + data.note.version + ' to the database');
@@ -895,6 +1058,7 @@ async function saveInstructions() {
       state.assistant = data.assistant;
       state.notes = data.notes;
       state.instructions = data.instructions;
+      if (Array.isArray(data.chats)) state.chats = data.chats;
       if (data.changed) savedTabs++;
     }
     renderSettings();
@@ -907,6 +1071,285 @@ async function saveInstructions() {
   } finally {
     btn.disabled = false;
     btn.textContent = oldLabel;
+  }
+}
+
+/* =========================================================
+   CHAT — persistent conversations stored in the database
+   The history sidebar lists the `chats` tab for this assistant
+   (synced on every load); the thread shows the `chat_messages`
+   rows of the open chat. Sending calls the backend, which asks
+   Claude and writes both messages to the sheet; the thread then
+   re-renders from the server's authoritative response.
+   ========================================================= */
+function renderChat() {
+  const body = el('chatBody');
+  if (!body) return;
+  if (!state.assistant) { body.innerHTML = ''; return; }
+
+  el('chatSub').textContent = 'Chat about “' + state.assistant.name + '” — replies are grounded in its saved notes. ' +
+    'Every conversation is stored in the database and synced when you come back.';
+
+  if (!state.chatSupported) {
+    body.innerHTML =
+      '<div class="banner banner-setup">' +
+        '<h3>One step left: update your Apps Script to enable chat</h3>' +
+        '<p>The deployed web app is reachable, but it predates chat — conversations can’t be stored yet.</p>' +
+        '<ol>' +
+          '<li>Open the <b>AI Projects</b> Google Sheet → <b>Extensions → Apps Script</b>.</li>' +
+          '<li>Replace the code with <code>apps-script/Code.gs</code> from this repository.</li>' +
+          '<li><b>Deploy → Manage deployments → Edit → Version: New version → Deploy</b> — this keeps the same URL. ' +
+          'The <code>chats</code> and <code>chat_messages</code> tabs are created in the sheet automatically.</li>' +
+        '</ol>' +
+        '<div class="banner-actions"><button class="btn-primary" id="chatRecheckBtn">Check again</button></div>' +
+      '</div>';
+    return;
+  }
+
+  const hadFocus = document.activeElement && document.activeElement.id === 'chatInput';
+  body.innerHTML =
+    '<div class="chat-layout">' +
+      '<div class="chat-main">' +
+        '<div class="chat-thread" id="chatThread" aria-live="polite"></div>' +
+        '<div class="chat-composer">' +
+          '<textarea id="chatInput" placeholder="Message about “' + escapeAttr(state.assistant.name) + '”…" ' +
+            'aria-label="Chat message"></textarea>' +
+          '<div class="composer-actions">' +
+            '<span class="hint">Enter to send · Shift+Enter for a new line. Saved to the database.</span>' +
+            '<button class="btn-primary" id="chatSendBtn"' + (chatUi.busy ? ' disabled' : '') + '>' +
+              (chatUi.busy ? 'Sending…' : 'Send') + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<aside class="chat-side' + (chatUi.sideOpen ? ' open' : '') + '" id="chatSide">' +
+        '<div class="chat-side-top">' +
+          '<button class="btn-new-chat" id="newChatBtn">' + ICONS.plus + '<span>New chat</span></button>' +
+          '<button class="chat-side-toggle" id="chatSideToggle" aria-expanded="' + chatUi.sideOpen + '">' +
+            '<span>History (' + state.chats.length + ')</span>' + ICONS.chevron +
+          '</button>' +
+        '</div>' +
+        '<div class="side-label">History</div>' +
+        '<div class="chat-list" id="chatList"></div>' +
+      '</aside>' +
+    '</div>';
+
+  el('chatInput').value = chatUi.draft;
+  renderChatList();
+  renderChatThread();
+  if (hadFocus) el('chatInput').focus();
+}
+
+function renderChatList() {
+  const list = el('chatList');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!state.chats.length) {
+    const empty = document.createElement('div');
+    empty.className = 'chat-side-empty';
+    empty.textContent = 'No conversations yet. Your chats appear here, saved in the database.';
+    list.appendChild(empty);
+    return;
+  }
+  state.chats.forEach(c => {
+    const item = document.createElement('div');
+    item.className = 'chat-item' + (c.chat_id === chatUi.id ? ' active' : '');
+
+    const main = document.createElement('button');
+    main.className = 'chat-item-main';
+    main.dataset.openChat = c.chat_id;
+
+    const title = document.createElement('span');
+    title.className = 'chat-item-title';
+    title.textContent = c.title || 'New conversation';
+    main.appendChild(title);
+
+    const meta = document.createElement('span');
+    meta.className = 'chat-item-meta';
+    const count = Number(c.message_count || 0);
+    meta.textContent = fmtChatStamp(c.updated_at) + (count ? ' · ' + count + ' message' + (count === 1 ? '' : 's') : '');
+    main.appendChild(meta);
+    item.appendChild(main);
+
+    const del = document.createElement('button');
+    del.className = 'chat-item-del';
+    del.dataset.delChat = c.chat_id;
+    del.setAttribute('aria-label', 'Remove “' + (c.title || 'New conversation') + '” from history');
+    del.title = 'Remove from history';
+    del.innerHTML = ICONS.trash;
+    item.appendChild(del);
+
+    list.appendChild(item);
+  });
+}
+
+function renderChatThread() {
+  const thread = el('chatThread');
+  if (!thread) return;
+  thread.innerHTML = '';
+
+  if (chatUi.loading) {
+    const box = document.createElement('div');
+    box.className = 'loading-state';
+    box.innerHTML = '<span class="spinner" aria-hidden="true"></span><span></span>';
+    box.querySelector('span:last-child').textContent = 'Loading this conversation from the database…';
+    thread.appendChild(box);
+    return;
+  }
+
+  if (!chatUi.messages.length && !chatUi.busy && !chatUi.error) {
+    const empty = document.createElement('div');
+    empty.className = 'chat-empty';
+    empty.innerHTML =
+      '<div class="chat-empty-icon">' + ICONS.chat + '</div>' +
+      '<p class="chat-empty-title">Start a conversation.</p>' +
+      '<p class="chat-empty-sub"></p>';
+    empty.querySelector('.chat-empty-sub').textContent =
+      'Ask anything about “' + state.assistant.name + '” — replies use the notes saved in your database. ' +
+      'Every message is stored there too, so you can pick this up again any time.';
+    thread.appendChild(empty);
+    return;
+  }
+
+  chatUi.messages.forEach((m, i) => {
+    const isLast = i === chatUi.messages.length - 1;
+    thread.appendChild(chatMsgRow(m, isLast && chatUi.lastTruncated));
+  });
+
+  if (chatUi.busy) {
+    // The just-sent message, faded until the server confirms it…
+    const pending = document.createElement('div');
+    pending.className = 'msg-row user pending';
+    const bubble = document.createElement('div');
+    bubble.className = 'msg';
+    bubble.textContent = chatUi.pendingText;
+    pending.appendChild(bubble);
+    thread.appendChild(pending);
+    // …and a typing indicator while Claude answers.
+    const typing = document.createElement('div');
+    typing.className = 'msg-row assistant';
+    typing.innerHTML = '<div class="msg msg-typing"><span class="spinner" aria-hidden="true"></span><span>Asking Claude…</span></div>';
+    thread.appendChild(typing);
+  }
+
+  if (chatUi.error) {
+    const card = document.createElement('div');
+    card.className = 'ai-card error';
+    card.innerHTML = '<div class="ai-head">' + ICONS.spark + '<span>MESSAGE NOT SENT</span></div><div class="ai-body"></div>' +
+      '<p class="ai-note">Nothing was written to the database. Your message is back in the box below — try sending it again.</p>';
+    card.querySelector('.ai-body').textContent = chatUi.error;
+    thread.appendChild(card);
+  }
+
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function chatMsgRow(m, truncated) {
+  const row = document.createElement('div');
+  row.className = 'msg-row ' + (m.role === 'assistant' ? 'assistant' : 'user');
+  const bubble = document.createElement('div');
+  bubble.className = 'msg';
+  bubble.textContent = m.content;
+  row.appendChild(bubble);
+  if (m.role === 'assistant') {
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    meta.textContent = (m.model ? m.model + ' · ' : '') + fmtChatStamp(m.created_at) +
+      (truncated ? ' · reply hit the length limit and may be incomplete' : '');
+    row.appendChild(meta);
+  }
+  return row;
+}
+
+async function sendChat() {
+  if (chatUi.busy || chatUi.loading || !state.chatSupported || !state.assistant) return;
+  const input = el('chatInput');
+  const text = (input ? input.value : '').trim();
+  if (!text) { if (input) input.focus(); return; }
+
+  chatUi.busy = true;
+  chatUi.error = null;
+  chatUi.pendingText = text;
+  chatUi.draft = '';
+  chatUi.lastTruncated = false;
+  renderChat();
+
+  try {
+    const params = { assistantId: state.assistant.assistant_id, message: text };
+    if (chatUi.id) params.chatId = chatUi.id;
+    const data = await api('chatMessage', params);
+    // Authoritative thread and history come back from the database.
+    chatUi.id = data.chat.chat_id;
+    chatUi.messages = data.messages;
+    chatUi.lastTruncated = !!data.truncated;
+    if (Array.isArray(data.chats)) state.chats = data.chats;
+  } catch (err) {
+    chatUi.error = String((err && err.message) || err);
+    chatUi.draft = text; // put the message back so nothing is lost
+  } finally {
+    chatUi.busy = false;
+    chatUi.pendingText = '';
+    renderChat();
+    const box = el('chatInput');
+    if (box) box.focus();
+  }
+}
+
+async function openChatById(chatId) {
+  if (chatUi.busy || chatUi.loading || chatId === chatUi.id) return;
+  chatUi.loading = true;
+  chatUi.error = null;
+  chatUi.lastTruncated = false;
+  chatUi.sideOpen = false;
+  renderChat();
+  try {
+    const data = await api('openChat', { chatId });
+    chatUi.id = data.chat.chat_id;
+    chatUi.messages = data.messages;
+  } catch (err) {
+    showToast('Couldn’t open that conversation: ' + String((err && err.message) || err));
+  } finally {
+    chatUi.loading = false;
+    renderChat();
+  }
+}
+
+function newChat() {
+  if (chatUi.busy || chatUi.loading) return;
+  chatUi.id = null;
+  chatUi.messages = [];
+  chatUi.error = null;
+  chatUi.lastTruncated = false;
+  renderChat();
+  const box = el('chatInput');
+  if (box) box.focus();
+}
+
+async function deleteChat(chatId) {
+  if (chatUi.busy || chatUi.loading) return;
+  const row = state.chats.find(c => c.chat_id === chatId);
+  const name = (row && row.title) ? '“' + row.title + '”' : 'this conversation';
+  if (!confirm('Remove ' + name + ' from your chat history?\n\nIt is archived in the database, not erased.')) return;
+  try {
+    const data = await api('archiveChat', { chatId });
+    state.chats = data.chats || [];
+    if (chatUi.id === chatId) { chatUi.id = null; chatUi.messages = []; chatUi.lastTruncated = false; }
+    renderChat();
+    showToast('Conversation removed from history');
+  } catch (err) {
+    showToast('Couldn’t remove it: ' + String((err && err.message) || err));
+  }
+}
+
+async function recheckChatSupport() {
+  const btn = el('chatRecheckBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    await openAssistant(state.assistant.assistant_id, { silent: true });
+    showToast(state.chatSupported ? 'Chat is ready' : 'Still the old script — redeploy a new version (step 3)');
+  } catch (err) {
+    showToast('Check failed: ' + String((err && err.message) || err));
+    const again = el('chatRecheckBtn');
+    if (again) { again.disabled = false; again.textContent = 'Check again'; }
   }
 }
 
@@ -1142,10 +1585,18 @@ function showToast(msg) {
 function showView(which) {
   const isSettings = which === 'settings';
   const isSetup = which === 'setup';
-  el('workspaceView').hidden = isSettings || isSetup || !state.assistant;
+  const isChat = which === 'chat';
+  el('workspaceView').hidden = isSettings || isSetup || isChat || !state.assistant;
   el('settingsView').hidden = !isSettings;
   el('setupView').hidden = !isSetup;
+  el('chatView').hidden = !isChat;
   el('settingsBtn').classList.toggle('active', isSettings);
+  el('chatBtn').classList.toggle('active', isChat);
+  if (isChat) {
+    renderChat();
+    const box = el('chatInput');
+    if (box) box.focus();
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1160,6 +1611,26 @@ document.addEventListener('click', (e) => {
   if (ai) { runAI(ai.dataset.ai, 'advice'); return; }
   const layer = e.target.closest('[data-layer]');
   if (layer) { runAI(layer.dataset.layer, 'layering'); return; }
+
+  if (e.target.closest('#chatBtn')) {
+    if (wizard.active || !state.assistant) return;
+    showView(el('chatView').hidden ? 'chat' : 'workspace');
+    return;
+  }
+  if (e.target.closest('#newChatBtn')) { newChat(); return; }
+  if (e.target.closest('#chatSendBtn')) { sendChat(); return; }
+  if (e.target.closest('#chatRecheckBtn')) { recheckChatSupport(); return; }
+  const sideToggle = e.target.closest('#chatSideToggle');
+  if (sideToggle) {
+    chatUi.sideOpen = !chatUi.sideOpen;
+    el('chatSide').classList.toggle('open', chatUi.sideOpen);
+    sideToggle.setAttribute('aria-expanded', chatUi.sideOpen);
+    return;
+  }
+  const openChatItem = e.target.closest('[data-open-chat]');
+  if (openChatItem) { openChatById(openChatItem.dataset.openChat); return; }
+  const delChatItem = e.target.closest('[data-del-chat]');
+  if (delChatItem) { deleteChat(delChatItem.dataset.delChat); return; }
 
   if (e.target.closest('#settingsBtn')) {
     if (wizard.active || !state.assistant) return;
@@ -1204,6 +1675,18 @@ document.addEventListener('click', (e) => {
   }
 });
 
+// Chat composer: Enter sends, Shift+Enter makes a new line; the draft is
+// mirrored into state so re-renders never eat what's being typed.
+document.addEventListener('keydown', (e) => {
+  if (e.target && e.target.id === 'chatInput' && e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendChat();
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'chatInput') chatUi.draft = e.target.value;
+});
+
 /* =========================================================
    SMALL HELPERS
    ========================================================= */
@@ -1215,6 +1698,14 @@ function fmtDate(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return String(iso || '');
   return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+}
+function fmtChatStamp(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso || '');
+  const now = new Date();
+  return d.toDateString() === now.toDateString()
+    ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+    : fmtDate(iso);
 }
 
 /* ---------- First load ---------- */
